@@ -163,6 +163,33 @@ func (p *Player) Load(url string) error {
 	return nil
 }
 
+// IsIdle pregunta a mpv si no tiene nada cargado (para recargar la cola al play).
+func (p *Player) IsIdle() bool {
+	b, _ := json.Marshal(map[string]interface{}{"command": []interface{}{"get_property", "idle-active"}})
+	b = append(b, '\n')
+	conn, err := net.DialTimeout("unix", p.sock, 2*time.Second)
+	if err != nil {
+		return true
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
+	if _, err := conn.Write(b); err != nil {
+		return true
+	}
+	buf := make([]byte, 512)
+	n, err := conn.Read(buf)
+	if err != nil {
+		return true
+	}
+	var out struct {
+		Data bool `json:"data"`
+	}
+	if json.Unmarshal(buf[:n], &out) != nil {
+		return true
+	}
+	return out.Data
+}
+
 func (p *Player) Play() error {
 	if err := p.send([]interface{}{"set_property", "pause", false}); err != nil {
 		return err

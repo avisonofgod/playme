@@ -409,8 +409,8 @@ func (m *Manager) Control(ctx context.Context, action string, value float64) err
 	}
 	switch strings.ToLower(action) {
 	case "play":
-		// si mpv no tiene nada cargado, se carga el track actual de la cola
-		if st := m.player.Snapshot(); st.Current == nil {
+		// si mpv esta idle (nada cargado) se carga el track actual de la cola
+		if m.player.IsIdle() {
 			if err := m.PlayIndex(ctx, m.index); err != nil {
 				return err
 			}
