@@ -39,8 +39,9 @@ func New(stateDir string) *Player {
 	}
 	return &Player{
 		stateDir: stateDir,
-		sock:     filepath.Join(stateDir, "mpv.sock"),
-		state:    State{Status: "stopped", Volume: 100},
+		// socket por proceso: un mpv huerfano de un daemon anterior no choca
+		sock:  filepath.Join(stateDir, fmt.Sprintf("mpv-%d.sock", os.Getpid())),
+		state: State{Status: "stopped", Volume: 100},
 	}
 }
 
@@ -132,19 +133,23 @@ func (p *Player) handleEvent(msg map[string]interface{}) {
 }
 
 func (p *Player) send(cmd []interface{}) error {
-	p.mu.Lock()
-	conn := p.conn
-	p.mu.Unlock()
-	if conn == nil {
-		return errors.New("mpv not connected")
-	}
+	// Conexion nueva por comando: si mpv se reinicio o el socket se reemplazo,
+	// la conexion vieja queda muerta y el comando se perdia en silencio.
 	b, err := json.Marshal(map[string]interface{}{"command": cmd})
 	if err != nil {
 		return err
 	}
 	b = append(b, '\n')
-	_, err = conn.Write(b)
-	return err
+	conn, err := net.DialTimeout("unix", p.sock, 2*time.Second)
+	if err != nil {
+		return fmt.Errorf("mpv ipc: %w", err)
+	}
+	defer conn.Close()
+	_ = conn.SetWriteDeadline(time.Now().Add(3 * time.Second))
+	if _, err := conn.Write(b); err != nil {
+		return fmt.Errorf("mpv ipc: %w", err)
+	}
+	return nil
 }
 
 func (p *Player) Load(url string) error {
