@@ -28,6 +28,7 @@ type Manager struct {
 	wg      sync.WaitGroup
 	mu      sync.Mutex
 	stopped bool
+	index   int
 }
 
 func NewManager(rdb *redis.Client, cfg config.Config, player *mpv.Player) *Manager {
@@ -368,12 +369,46 @@ func (m *Manager) PlayTrack(ctx context.Context, track map[string]interface{}) e
 	return nil
 }
 
+// colaItems lee la cola persistida en iavi:playme:queue.
+func (m *Manager) colaItems(ctx context.Context) []map[string]interface{} {
+	raw, err := m.rdb.Get(ctx, redisx.KeyQueue).Result()
+	if err != nil || raw == "" {
+		return nil
+	}
+	var items []map[string]interface{}
+	if json.Unmarshal([]byte(raw), &items) != nil {
+		return nil
+	}
+	return items
+}
+
+// PlayIndex reproduce el elemento i de la cola (0 si esta fuera de rango).
+func (m *Manager) PlayIndex(ctx context.Context, i int) error {
+	items := m.colaItems(ctx)
+	if len(items) == 0 {
+		return fmt.Errorf("la cola esta vacia")
+	}
+	if i < 0 || i >= len(items) {
+		i = 0
+	}
+	m.mu.Lock()
+	m.index = i
+	m.mu.Unlock()
+	return m.PlayTrack(ctx, items[i])
+}
+
 func (m *Manager) Control(ctx context.Context, action string, value float64) error {
 	if !m.player.Available() {
 		return fmt.Errorf("mpv not available")
 	}
 	switch strings.ToLower(action) {
 	case "play":
+		// si mpv no tiene nada cargado, se carga el track actual de la cola
+		if st := m.player.Snapshot(); st.Current == nil {
+			if err := m.PlayIndex(ctx, m.index); err != nil {
+				return err
+			}
+		}
 		return m.player.Play()
 	case "pause":
 		return m.player.Pause()
@@ -381,8 +416,10 @@ func (m *Manager) Control(ctx context.Context, action string, value float64) err
 		return m.player.Stop()
 	case "seek":
 		return m.player.Seek(value)
-	case "next", "prev":
-		return nil
+	case "next":
+		return m.PlayIndex(ctx, m.index+1)
+	case "prev":
+		return m.PlayIndex(ctx, m.index-1)
 	default:
 		return fmt.Errorf("unknown action: %s", action)
 	}
