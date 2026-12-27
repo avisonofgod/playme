@@ -554,8 +554,11 @@ func (s *Server) handlePlayerControl(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !s.player.Available() {
-		writeErr(w, http.StatusServiceUnavailable, "mpv not available")
-		return
+		// mpv perezoso: se levanta aquí si hace falta
+		if err := s.player.Start(r.Context()); err != nil {
+			writeErr(w, http.StatusServiceUnavailable, "mpv not available: "+err.Error())
+			return
+		}
 	}
 	var body struct {
 		Action string  `json:"action"`
