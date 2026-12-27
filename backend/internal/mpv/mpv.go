@@ -181,23 +181,14 @@ func (p *Player) Pause() error {
 }
 
 func (p *Player) Stop() error {
+	// Solo detiene la reproduccion: mpv sigue vivo en --idle para el siguiente play.
+	if err := p.send([]interface{}{"stop"}); err != nil {
+		return err
+	}
 	p.mu.Lock()
-	conn := p.conn
-	cmd := p.cmd
-	p.conn = nil
-	p.cmd = nil
-	p.available = false
 	p.state.Playing = false
 	p.state.Status = "stopped"
 	p.mu.Unlock()
-	if conn != nil {
-		_, _ = conn.Write([]byte("{\"command\":[\"quit\"]}\n"))
-		_ = conn.Close()
-	}
-	if cmd != nil && cmd.Process != nil {
-		_ = cmd.Process.Kill()
-		_, _ = cmd.Process.Wait()
-	}
 	return nil
 }
 
