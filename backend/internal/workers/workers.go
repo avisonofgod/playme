@@ -363,6 +363,26 @@ func (m *Manager) PlayTrack(ctx context.Context, track map[string]interface{}) e
 	if url == "" {
 		return fmt.Errorf("track has no url")
 	}
+	// Si la pista ya se descargo, se reproduce el archivo local (no depende del
+	// stream de YouTube, que en mpv se queda esperando el formato).
+	titulo, _ := track["title"].(string)
+	formato, _ := track["format"].(string)
+	if formato == "" {
+		formato = "mp3"
+	}
+	if titulo != "" {
+		local := filepath.Join(m.cfg.DownloadDir, titulo+"."+formato)
+		if _, err := os.Stat(local); err == nil {
+			url = local
+		} else if mallas, err := filepath.Glob(filepath.Join(m.cfg.DownloadDir, "*.mp3")); err == nil {
+			for _, f := range mallas {
+				if strings.HasPrefix(filepath.Base(f), titulo) {
+					url = f
+					break
+				}
+			}
+		}
+	}
 	m.player.SetCurrent(track)
 	if err := m.player.Load(url); err != nil {
 		return err
