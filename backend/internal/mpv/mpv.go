@@ -157,11 +157,31 @@ func (p *Player) send(cmd []interface{}) error {
 	return nil
 }
 
+// sendMain escribe por la conexion persistente (la que lee readLoop).
+func (p *Player) sendMain(cmd []interface{}) error {
+	p.mu.Lock()
+	conn := p.conn
+	p.mu.Unlock()
+	if conn == nil {
+		return errors.New("mpv not connected")
+	}
+	b, err := json.Marshal(map[string]interface{}{"command": cmd})
+	if err != nil {
+		return err
+	}
+	b = append(b, '\n')
+	_, err = conn.Write(b)
+	return err
+}
+
 func (p *Player) Load(url string) error {
 	// observe_property: sin esto mpv no emite property-change y position/duration
 	// se quedaban en 0 en /api/v1/player/state
+	// observe_property debe ir por la conexion persistente (p.conn): si se envia
+	// por una conexion efimera, al cerrarla mpv cancela la observacion y no
+	// llegan los property-change (position/duration quedaban en 0).
 	for _, prop := range []interface{}{"time-pos", "duration", "pause"} {
-		_ = p.send([]interface{}{"observe_property", propInterfaceID(prop), prop})
+		_ = p.sendMain([]interface{}{"observe_property", propInterfaceID(prop), prop})
 	}
 	if err := p.send([]interface{}{"loadfile", url, "replace"}); err != nil {
 		return err
