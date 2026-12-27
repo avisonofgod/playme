@@ -127,12 +127,19 @@ func (m *Manager) process(ctx context.Context, msg redis.XMessage) {
 
 	outTpl := filepath.Join(m.cfg.DownloadDir, "%(title)s.%(ext)s")
 	cmd := exec.CommandContext(ctx, "yt-dlp", "-x", "--audio-format", format, "--audio-quality", quality, "-o", outTpl, "--newline", url)
+	var tailMu sync.Mutex
+	tail := ""
+	cmd.Stderr = writerFunc(func(b []byte) (int, error) {
+		tailMu.Lock()
+		tail = (tail + string(b))[max(0, len(tail)+len(b)-600):]
+		tailMu.Unlock()
+		return len(b), nil
+	})
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		m.fail(ctx, id, err.Error())
 		return
 	}
-	cmd.Stderr = cmd.Stdout
 	if err := cmd.Start(); err != nil {
 		m.fail(ctx, id, err.Error())
 		return
@@ -154,7 +161,14 @@ func (m *Manager) process(ctx context.Context, msg redis.XMessage) {
 		}
 	}
 	if err := cmd.Wait(); err != nil {
-		m.fail(ctx, id, err.Error())
+		tailMu.Lock()
+		detalle := tail
+		tailMu.Unlock()
+		if detalle == "" {
+			m.fail(ctx, id, err.Error())
+		} else {
+			m.fail(ctx, id, err.Error()+": "+detalle)
+		}
 		return
 	}
 
@@ -373,3 +387,8 @@ func (m *Manager) Control(ctx context.Context, action string, value float64) err
 		return fmt.Errorf("unknown action: %s", action)
 	}
 }
+
+// writerFunc adapta una funcion a io.Writer (para capturar stderr sin buffer fijo).
+type writerFunc func([]byte) (int, error)
+
+func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
