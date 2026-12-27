@@ -331,9 +331,8 @@ func (s *Server) handleQueue(w http.ResponseWriter, r *http.Request) {
 		}
 		b, _ := json.Marshal(items)
 		_ = s.rdb.Set(r.Context(), redisx.KeyQueue, string(b), 0).Err()
-		// la cola se reemplaza: el indice vuelve a 0 para que play empiece por la primera
-		s.wm.ResetIndex()
-		s.wm.PublishEvent(r.Context(), "queue", map[string]interface{}{"items": items, "current_index": 0})
+		_ = s.rdb.Set(r.Context(), redisx.KeyQueueIndex, strconv.Itoa(body.CurrentIndex), 0).Err()
+		s.wm.PublishEvent(r.Context(), "queue", map[string]interface{}{"items": items, "current_index": body.CurrentIndex})
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	default:
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -400,7 +399,19 @@ func (s *Server) handleQueueByIndex(w http.ResponseWriter, r *http.Request) {
 	}
 	b, _ := json.Marshal(q)
 	_ = s.rdb.Set(r.Context(), redisx.KeyQueue, string(b), 0).Err()
-	s.wm.OnQueueRemoved(idx, len(q))
+	if curRaw, err := s.rdb.Get(r.Context(), redisx.KeyQueueIndex).Result(); err == nil && curRaw != "" {
+		if cur, err := strconv.Atoi(curRaw); err == nil {
+			if idx < cur {
+				cur--
+			} else if idx == cur && cur >= len(q) {
+				cur = len(q) - 1
+			}
+			if cur < 0 {
+				cur = 0
+			}
+			_ = s.rdb.Set(r.Context(), redisx.KeyQueueIndex, strconv.Itoa(cur), 0).Err()
+		}
+	}
 	s.wm.PublishEvent(r.Context(), "queue", map[string]interface{}{"items": q})
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
@@ -575,6 +586,13 @@ func (s *Server) handlePlayerControl(w http.ResponseWriter, r *http.Request) {
 	if err := decode(r, &body); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
+	}
+	if body.Action == "play" && body.Value == 0 {
+		if raw, err := s.rdb.Get(r.Context(), redisx.KeyQueueIndex).Result(); err == nil && raw != "" {
+			if idx, err := strconv.Atoi(raw); err == nil {
+				body.Value = float64(idx)
+			}
+		}
 	}
 	if err := s.wm.Control(r.Context(), body.Action, body.Value); err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
