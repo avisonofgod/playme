@@ -115,9 +115,14 @@ func (p *Player) handleEvent(msg map[string]interface{}) {
 		p.state.Playing = true
 		p.state.Status = "playing"
 	case "end-file":
-		p.state.Playing = false
-		p.state.Status = "stopped"
-		p.state.Position = 0
+		// al reemplazar/un redirect tambien llega end-file: solo "eof"/"error"
+		// significan que la reproduccion termino de verdad
+		razon, _ := msg["reason"].(string)
+		if razon == "" || razon == "eof" || razon == "error" || razon == "quit" {
+			p.state.Playing = false
+			p.state.Status = "stopped"
+			p.state.Position = 0
+		}
 	case "property-change":
 		name, _ := msg["name"].(string)
 		data, _ := msg["data"].(float64)
@@ -153,6 +158,11 @@ func (p *Player) send(cmd []interface{}) error {
 }
 
 func (p *Player) Load(url string) error {
+	// observe_property: sin esto mpv no emite property-change y position/duration
+	// se quedaban en 0 en /api/v1/player/state
+	for _, prop := range []interface{}{"time-pos", "duration", "pause"} {
+		_ = p.send([]interface{}{"observe_property", propInterfaceID(prop), prop})
+	}
 	if err := p.send([]interface{}{"loadfile", url, "replace"}); err != nil {
 		return err
 	}
@@ -198,6 +208,18 @@ func (p *Player) IsIdle() bool {
 		return idle
 	}
 	return true
+}
+
+// propInterfaceID asigna un id numerico fijo por propiedad observada.
+func propInterfaceID(prop interface{}) int {
+	switch prop {
+	case "time-pos":
+		return 1
+	case "duration":
+		return 2
+	default:
+		return 3
+	}
 }
 
 func (p *Player) Play() error {
