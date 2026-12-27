@@ -9,6 +9,7 @@ export type Track = {
 
 export type PlayerState = {
   playing: boolean;
+  status?: string;
   current?: Track | null;
   position?: number;
   duration?: number;
@@ -94,8 +95,19 @@ export const api = {
     await request(`/queue/${index}`, { method: 'DELETE' });
   },
   playerState: async (): Promise<PlayerState> => {
-    const d = await request<PlayerState>('/player/state');
-    return d || { playing: false, current: null };
+    // El daemon responde {status, current_track, position, duration, volume}:
+    // se normaliza aqui (unica capa) al modelo que usa la UI.
+    const d = (await request<Record<string, unknown>>('/player/state')) || {};
+    const status = String(d.status || 'stopped');
+    const cur = (d.current ?? d.current_track ?? null) as Track | null;
+    return {
+      playing: status === 'playing',
+      status,
+      current: cur,
+      position: Number(d.position ?? 0),
+      duration: Number(d.duration ?? (cur && cur.duration) ?? 0),
+      volume: Number(d.volume ?? 100),
+    };
   },
   playerControl: async (action: string, payload?: Record<string, unknown>): Promise<void> => {
     await request('/player/control', {

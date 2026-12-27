@@ -442,6 +442,15 @@ func (m *Manager) Control(ctx context.Context, action string, value float64) err
 		return m.player.Stop()
 	case "seek":
 		return m.player.Seek(value)
+	case "volume":
+		// 0-100 con clamp; el estado lo refleja el observe_property de mpv
+		if value < 0 {
+			value = 0
+		}
+		if value > 100 {
+			value = 100
+		}
+		return m.player.SetVolume(value)
 	case "next":
 		return m.PlayIndex(ctx, m.index+1)
 	case "prev":

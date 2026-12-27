@@ -185,7 +185,7 @@ func (p *Player) Load(url string) error {
 	// observe_property debe ir por la conexion persistente (p.conn): si se envia
 	// por una conexion efimera, al cerrarla mpv cancela la observacion y no
 	// llegan los property-change (position/duration quedaban en 0).
-	for _, prop := range []interface{}{"time-pos", "duration", "pause"} {
+	for _, prop := range []interface{}{"time-pos", "duration", "pause", "volume"} {
 		_ = p.sendMain([]interface{}{"observe_property", propInterfaceID(prop), prop})
 	}
 	if err := p.send([]interface{}{"loadfile", url, "replace"}); err != nil {

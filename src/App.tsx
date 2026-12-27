@@ -24,7 +24,7 @@ export type AppContext = {
 
 export default function App() {
   const [tab, setTab] = useState<Tab>('search');
-  const [player, setPlayer] = useState<PlayerState>({ playing: false, current: null });
+  const [player, setPlayer] = useState<PlayerState>({ playing: false, current: null, volume: 100 });
   const [queue, setQueue] = useState<Track[]>([]);
   const [downloads, setDownloads] = useState<Download[]>([]);
   const [playlists, setPlaylists] = useState<Playlist[]>([]);
@@ -132,16 +132,36 @@ export default function App() {
           </div>
         </div>
         <div className="player-controls">
-          <button onClick={() => control('previous')}>⏮</button>
+          <button onClick={() => control('prev')}>⏮</button>
           <button onClick={() => control(player.playing ? 'pause' : 'play')}>{player.playing ? '⏸' : '▶'}</button>
           <button onClick={() => control('next')}>⏭</button>
         </div>
         <div className="player-progress">
           <span>{fmtTime(player.position || 0)}</span>
-          <div className="progress">
+          <div
+            className="progress"
+            onClick={(e) => {
+              const el = e.currentTarget;
+              const r = el.getBoundingClientRect();
+              const total = player.duration || player.current?.duration || 0;
+              if (!total || r.width <= 0) return;
+              const pct = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width));
+              control('seek', { value: pct * total });
+            }}
+          >
             <div className="progress-fill" style={{ width: `${progressPct(player)}%` }} />
           </div>
           <span>{fmtTime(player.duration || player.current?.duration || 0)}</span>
+        </div>
+        <div className="player-volume">
+          <span>🔊</span>
+          <input
+            type="range"
+            min={0}
+            max={100}
+            value={Math.round(player.volume ?? 100)}
+            onChange={(e) => control('volume', { value: Number(e.target.value) })}
+          />
         </div>
       </footer>
     </div>

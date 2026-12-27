@@ -260,4 +260,6 @@ body {
 }
 .player-controls button:hover { background: #2f3444; }
 .player-progress { display: flex; align-items: center; gap: 8px; font-size: 11px; color: #8b90a0; }
-.player-progress .progress { margin-top: 0; min-width: 120px; }
+.player-progress .progress { margin-top: 0; min-width: 120px; cursor: pointer; }
+.player-volume { display: flex; align-items: center; gap: 6px; font-size: 11px; color: #8b90a0; }
+.player-volume input[type="range"] { width: 90px; accent-color: #2563eb; }
