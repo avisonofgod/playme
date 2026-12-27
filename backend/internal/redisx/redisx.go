@@ -1,0 +1,34 @@
+package redisx
+
+import (
+	"context"
+	"time"
+
+	"github.com/redis/go-redis/v9"
+)
+
+const (
+	StreamDownloads = "stream:playme:downloads"
+	StreamHistory   = "stream:playme:history"
+	ChannelEvents   = "channel:playme:events"
+	ChannelPlayer   = "channel:playme:player"
+	ConsumerGroup   = "playme-workers"
+
+	KeyQueue     = "iavi:playme:queue"
+	KeySettings  = "iavi:playme:settings"
+	KeyCatalog   = "iavi:playme:catalog"
+	KeyDownloads = "iavi:playme:downloads"
+	KeyFavorites = "iavi:playme:favorites"
+	KeyHistory   = "iavi:playme:history"
+	KeyPlaylists = "iavi:playme:playlists"
+)
+
+func New(ctx context.Context, addr string) (*redis.Client, error) {
+	rdb := redis.NewClient(&redis.Options{Addr: addr})
+	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if err := rdb.Ping(cctx).Err(); err != nil {
+		return nil, err
+	}
+	return rdb, nil
+}
