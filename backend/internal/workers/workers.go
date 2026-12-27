@@ -447,6 +447,12 @@ func (m *Manager) PlayIndex(ctx context.Context, i int) error {
 	return m.PlayTrack(ctx, items[i])
 }
 
+func (m *Manager) SetIndex(i int) {
+	m.mu.Lock()
+	m.index = i
+	m.mu.Unlock()
+}
+
 func (m *Manager) Control(ctx context.Context, action string, value float64) error {
 	// mpv perezoso: si no esta vivo (arranque fallido, stop previo, crash) se
 	// levanta otra vez antes de atender la orden

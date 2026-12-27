@@ -332,6 +332,7 @@ func (s *Server) handleQueue(w http.ResponseWriter, r *http.Request) {
 		b, _ := json.Marshal(items)
 		_ = s.rdb.Set(r.Context(), redisx.KeyQueue, string(b), 0).Err()
 		_ = s.rdb.Set(r.Context(), redisx.KeyQueueIndex, strconv.Itoa(body.CurrentIndex), 0).Err()
+		s.wm.SetIndex(body.CurrentIndex)
 		s.wm.PublishEvent(r.Context(), "queue", map[string]interface{}{"items": items, "current_index": body.CurrentIndex})
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	default:
@@ -587,10 +588,13 @@ func (s *Server) handlePlayerControl(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if body.Action == "play" && body.Value == 0 {
-		if raw, err := s.rdb.Get(r.Context(), redisx.KeyQueueIndex).Result(); err == nil && raw != "" {
+	if body.Action == "play" {
+		if body.Value > 0 {
+			s.wm.SetIndex(int(body.Value))
+		} else if raw, err := s.rdb.Get(r.Context(), redisx.KeyQueueIndex).Result(); err == nil && raw != "" {
 			if idx, err := strconv.Atoi(raw); err == nil {
 				body.Value = float64(idx)
+				s.wm.SetIndex(idx)
 			}
 		}
 	}
