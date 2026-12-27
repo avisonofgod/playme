@@ -58,6 +58,11 @@ func (p *Player) Start(ctx context.Context) error {
 	_ = os.MkdirAll(p.stateDir, 0o755)
 	_ = os.Remove(p.sock)
 	cmd := exec.Command("mpv", "--no-video", "--idle=yes", "--input-ipc-server="+p.sock)
+	// log de mpv (sin esto sus errores se pierden en /dev/null y no se puede diagnosticar)
+	if lf, err := os.OpenFile(filepath.Join(p.stateDir, "mpv.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644); err == nil {
+		cmd.Stdout = lf
+		cmd.Stderr = lf
+	}
 	if err := cmd.Start(); err != nil {
 		return err
 	}
