@@ -164,8 +164,13 @@ func (p *Player) Load(url string) error {
 }
 
 // IsIdle pregunta a mpv si no tiene nada cargado (para recargar la cola al play).
+// mpv mezcla eventos y respuestas en el socket: se busca la respuesta con
+// request_id propio; leer solo la primera linea daba falsos "no idle".
 func (p *Player) IsIdle() bool {
-	b, _ := json.Marshal(map[string]interface{}{"command": []interface{}{"get_property", "idle-active"}})
+	b, _ := json.Marshal(map[string]interface{}{
+		"command":    []interface{}{"get_property", "idle-active"},
+		"request_id": 9001,
+	})
 	b = append(b, '\n')
 	conn, err := net.DialTimeout("unix", p.sock, 2*time.Second)
 	if err != nil {
@@ -176,18 +181,23 @@ func (p *Player) IsIdle() bool {
 	if _, err := conn.Write(b); err != nil {
 		return true
 	}
-	buf := make([]byte, 512)
-	n, err := conn.Read(buf)
-	if err != nil {
-		return true
+	sc := bufio.NewScanner(conn)
+	for sc.Scan() {
+		var msg map[string]interface{}
+		if json.Unmarshal(sc.Bytes(), &msg) != nil {
+			continue
+		}
+		if _, esEvento := msg["event"]; esEvento {
+			continue
+		}
+		rid, _ := msg["request_id"].(float64)
+		if int(rid) != 9001 {
+			continue
+		}
+		idle, _ := msg["data"].(bool)
+		return idle
 	}
-	var out struct {
-		Data bool `json:"data"`
-	}
-	if json.Unmarshal(buf[:n], &out) != nil {
-		return true
-	}
-	return out.Data
+	return true
 }
 
 func (p *Player) Play() error {
