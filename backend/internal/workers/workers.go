@@ -350,7 +350,9 @@ func (m *Manager) Search(ctx context.Context, q string, limit int) ([]map[string
 
 func (m *Manager) PlayTrack(ctx context.Context, track map[string]interface{}) error {
 	if !m.player.Available() {
-		return fmt.Errorf("mpv not available")
+		if err := m.player.Start(ctx); err != nil {
+			return fmt.Errorf("mpv not available: %w", err)
+		}
 	}
 	url, _ := track["url"].(string)
 	if url == "" {
@@ -398,8 +400,12 @@ func (m *Manager) PlayIndex(ctx context.Context, i int) error {
 }
 
 func (m *Manager) Control(ctx context.Context, action string, value float64) error {
+	// mpv perezoso: si no esta vivo (arranque fallido, stop previo, crash) se
+	// levanta otra vez antes de atender la orden
 	if !m.player.Available() {
-		return fmt.Errorf("mpv not available")
+		if err := m.player.Start(ctx); err != nil {
+			return fmt.Errorf("mpv not available: %w", err)
+		}
 	}
 	switch strings.ToLower(action) {
 	case "play":
