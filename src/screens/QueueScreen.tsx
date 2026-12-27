@@ -23,7 +23,7 @@ export default function QueueScreen({ ctx }: { ctx: AppContext }) {
               <div className="np-title">{ctx.player.current.title}</div>
               <div className="np-channel">{ctx.player.current.channel}</div>
               <div className="np-controls">
-                <button onClick={() => ctx.control('previous')}>⏮</button>
+                <button onClick={() => ctx.control('prev')}>⏮</button>
                 <button onClick={() => ctx.control(ctx.player.playing ? 'pause' : 'play')}>{ctx.player.playing ? '⏸' : '▶'}</button>
                 <button onClick={() => ctx.control('next')}>⏭</button>
                 <button onClick={() => ctx.control('stop')}>⏹</button>

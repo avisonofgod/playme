@@ -59,6 +59,12 @@ export default function App() {
     refreshPlaylists();
   }, [refreshPlayer, refreshQueue, refreshDownloads, refreshPlaylists]);
 
+  // progreso en vivo: el daemon no publica position por SSE, asi que la barra
+  // y el tiempo se refrescan con un poll ligero mientras hay algo sonando.
+  useEffect(() => {
+    const id = window.setInterval(() => { refreshPlayer(); }, 1000);
+    return () => window.clearInterval(id);
+  }, [refreshPlayer]);
   useEffect(() => {
     const es = openEvents();
     esRef.current = es;
@@ -128,7 +134,7 @@ export default function App() {
           {player.current?.thumbnail && <img src={player.current.thumbnail} alt="" className="player-thumb" />}
           <div>
             <div className="player-title">{player.current?.title || 'Sin reproducción'}</div>
-            <div className="player-channel">{player.current?.channel || ''}</div>
+            <div className="player-channel">{player.current?.channel || ''}{player.status === 'loading' ? ' · cargando…' : ''}</div>
           </div>
         </div>
         <div className="player-controls">

@@ -405,6 +405,34 @@ func (m *Manager) colaItems(ctx context.Context) []map[string]interface{} {
 }
 
 // PlayIndex reproduce el elemento i de la cola (0 si esta fuera de rango).
+// OnQueueRemoved ajusta el indice cuando se borra una pista de la cola: si se
+// borro una anterior o la actual, el indice baja (al borrar la actual, play
+// retoma la que ocupa su lugar); si queda fuera de rango vuelve a 0.
+func (m *Manager) OnQueueRemoved(removed, restantes int) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if restantes <= 0 {
+		m.index = 0
+		return
+	}
+	if removed <= m.index {
+		m.index--
+	}
+	if m.index < 0 {
+		m.index = 0
+	}
+	if m.index >= restantes {
+		m.index = restantes - 1
+	}
+}
+
+// ResetIndex vuelve a la primera pista (la cola se reemplazo o vacio).
+func (m *Manager) ResetIndex() {
+	m.mu.Lock()
+	m.index = 0
+	m.mu.Unlock()
+}
+
 func (m *Manager) PlayIndex(ctx context.Context, i int) error {
 	items := m.colaItems(ctx)
 	if len(items) == 0 {

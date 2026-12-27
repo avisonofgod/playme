@@ -57,7 +57,11 @@ func (p *Player) Start(ctx context.Context) error {
 	}
 	_ = os.MkdirAll(p.stateDir, 0o755)
 	_ = os.Remove(p.sock)
-	cmd := exec.Command("mpv", "--no-video", "--idle=yes", "--input-ipc-server="+p.sock)
+	// --ytdl-format=bestaudio: sin esto yt-dlp resuelve video 1080p y la pista
+	// tarda 10-20 s en arrancar (el usuario lo ve como "no reproduce").
+	cmd := exec.Command("mpv", "--no-video", "--idle=yes", "--audio-display=no",
+		"--ytdl-format=bestaudio/best", "--cache=yes",
+		"--input-ipc-server="+p.sock)
 	// log de mpv (sin esto sus errores se pierden en /dev/null y no se puede diagnosticar)
 	if lf, err := os.OpenFile(filepath.Join(p.stateDir, "mpv.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644); err == nil {
 		cmd.Stdout = lf
@@ -191,9 +195,18 @@ func (p *Player) Load(url string) error {
 	if err := p.send([]interface{}{"loadfile", url, "replace"}); err != nil {
 		return err
 	}
+	// loadfile no limpia el pause: si mpv venia pausado (pause/next tras una
+	// pausa), la pista nueva quedaba cargada pero (Paused) y sin sonido.
+	if err := p.send([]interface{}{"set_property", "pause", false}); err != nil {
+		return err
+	}
 	p.mu.Lock()
-	p.state.Status = "playing"
+	// "loading": la pista aun se resuelve con yt-dlp (10-13 s); la UI lo
+	// muestra en vez de un 0:00 que parece colgado.
+	p.state.Status = "loading"
 	p.state.Playing = true
+	p.state.Duration = 0
+	p.state.Position = 0
 	p.mu.Unlock()
 	return nil
 }
@@ -287,6 +300,88 @@ func (p *Player) Seek(seconds float64) error {
 
 func (p *Player) SetVolume(v float64) error {
 	return p.send([]interface{}{"set_property", "volume", v})
+}
+
+// Sync refresca el estado preguntando a mpv por IPC. Los property-change del
+// readLoop pueden perderse (conexion persistente caida tras un reload de mpv):
+// sin esto /player/state se queda en 0:00 aunque mpv este sonando.
+func (p *Player) Sync() {
+	if !p.Available() {
+		return
+	}
+	props := []struct {
+		id   int
+		name string
+	}{
+		{9101, "time-pos"}, {9102, "duration"}, {9103, "volume"},
+		{9104, "pause"}, {9105, "idle-active"},
+	}
+	conn, err := net.DialTimeout("unix", p.sock, 400*time.Millisecond)
+	if err != nil {
+		return
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(700 * time.Millisecond))
+	for _, pr := range props {
+		b, _ := json.Marshal(map[string]interface{}{
+			"command": []interface{}{"get_property", pr.name}, "request_id": pr.id,
+		})
+		if _, err := conn.Write(append(b, '\n')); err != nil {
+			return
+		}
+	}
+	vals := map[int]float64{}
+	pausa, idle := false, false
+	sc := bufio.NewScanner(conn)
+	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	for sc.Scan() {
+		var msg map[string]interface{}
+		if json.Unmarshal(sc.Bytes(), &msg) != nil {
+			continue
+		}
+		if _, esEvento := msg["event"]; esEvento {
+			continue
+		}
+		rid, _ := msg["request_id"].(float64)
+		if rid == 9104 {
+			pausa, _ = msg["data"].(bool)
+			continue
+		}
+		if rid == 9105 {
+			idle, _ = msg["data"].(bool)
+			continue
+		}
+		if d, ok := msg["data"].(float64); ok {
+			vals[int(rid)] = d
+		}
+		if len(vals) == 3 && rid == 9105 {
+			break
+		}
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if pos, ok := vals[9101]; ok {
+		p.state.Position = pos
+	}
+	if dur, ok := vals[9102]; ok {
+		p.state.Duration = dur
+	}
+	if vol, ok := vals[9103]; ok {
+		p.state.Volume = vol
+	}
+	switch {
+	case idle:
+		p.state.Status = "stopped"
+		p.state.Playing = false
+	case pausa:
+		p.state.Status = "paused"
+		p.state.Playing = false
+	default:
+		p.state.Playing = true
+		if p.state.Duration > 0 {
+			p.state.Status = "playing"
+		}
+	}
 }
 
 func (p *Player) Snapshot() State {

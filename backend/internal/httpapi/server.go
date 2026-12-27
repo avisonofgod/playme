@@ -331,7 +331,9 @@ func (s *Server) handleQueue(w http.ResponseWriter, r *http.Request) {
 		}
 		b, _ := json.Marshal(items)
 		_ = s.rdb.Set(r.Context(), redisx.KeyQueue, string(b), 0).Err()
-		s.wm.PublishEvent(r.Context(), "queue", map[string]interface{}{"items": items, "current_index": body.CurrentIndex})
+		// la cola se reemplaza: el indice vuelve a 0 para que play empiece por la primera
+		s.wm.ResetIndex()
+		s.wm.PublishEvent(r.Context(), "queue", map[string]interface{}{"items": items, "current_index": 0})
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	default:
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -365,9 +367,14 @@ func (s *Server) handleQueueEnqueue(w http.ResponseWriter, r *http.Request) {
 	if raw != "" {
 		_ = json.Unmarshal([]byte(raw), &q)
 	}
+	vacia := len(q) == 0
 	q = append(q, body.Track)
 	b, _ := json.Marshal(q)
 	_ = s.rdb.Set(r.Context(), redisx.KeyQueue, string(b), 0).Err()
+	if vacia {
+		// la primera pista de una cola nueva se reproduce desde el indice 0
+		s.wm.ResetIndex()
+	}
 	s.wm.PublishEvent(r.Context(), "queue", map[string]interface{}{"items": q})
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
@@ -393,6 +400,7 @@ func (s *Server) handleQueueByIndex(w http.ResponseWriter, r *http.Request) {
 	}
 	b, _ := json.Marshal(q)
 	_ = s.rdb.Set(r.Context(), redisx.KeyQueue, string(b), 0).Err()
+	s.wm.OnQueueRemoved(idx, len(q))
 	s.wm.PublishEvent(r.Context(), "queue", map[string]interface{}{"items": q})
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
@@ -577,6 +585,7 @@ func (s *Server) handlePlayerControl(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handlePlayerState(w http.ResponseWriter, r *http.Request) {
+	s.player.Sync()
 	st := s.player.Snapshot()
 	writeJSON(w, http.StatusOK, map[string]interface{}{
 		"status":        st.Status,

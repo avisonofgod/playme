@@ -101,7 +101,7 @@ export const api = {
     const status = String(d.status || 'stopped');
     const cur = (d.current ?? d.current_track ?? null) as Track | null;
     return {
-      playing: status === 'playing',
+      playing: status === 'playing' || status === 'loading',
       status,
       current: cur,
       position: Number(d.position ?? 0),
