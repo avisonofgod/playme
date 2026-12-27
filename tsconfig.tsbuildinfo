@@ -1,0 +1,1 @@
+{"root":["./src/App.tsx","./src/main.tsx","./src/api/client.ts","./src/screens/DownloadsScreen.tsx","./src/screens/LibraryScreen.tsx","./src/screens/PlaylistsScreen.tsx","./src/screens/QueueScreen.tsx","./src/screens/SearchScreen.tsx","./src/screens/SettingsScreen.tsx"],"version":"5.9.3"}
