@@ -1,0 +1,162 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { api, openEvents, type Download, type PlayerState, type Playlist, type Track } from './api/client';
+import SearchScreen from './screens/SearchScreen';
+import QueueScreen from './screens/QueueScreen';
+import LibraryScreen from './screens/LibraryScreen';
+import PlaylistsScreen from './screens/PlaylistsScreen';
+import DownloadsScreen from './screens/DownloadsScreen';
+import SettingsScreen from './screens/SettingsScreen';
+
+export type Tab = 'search' | 'queue' | 'library' | 'playlists' | 'downloads' | 'settings';
+
+export type AppContext = {
+  player: PlayerState;
+  queue: Track[];
+  downloads: Download[];
+  playlists: Playlist[];
+  refreshPlayer: () => Promise<void>;
+  refreshQueue: () => Promise<void>;
+  refreshDownloads: () => Promise<void>;
+  refreshPlaylists: () => Promise<void>;
+  enqueue: (t: Track) => Promise<void>;
+  control: (action: string, payload?: Record<string, unknown>) => Promise<void>;
+};
+
+export default function App() {
+  const [tab, setTab] = useState<Tab>('search');
+  const [player, setPlayer] = useState<PlayerState>({ playing: false, current: null });
+  const [queue, setQueue] = useState<Track[]>([]);
+  const [downloads, setDownloads] = useState<Download[]>([]);
+  const [playlists, setPlaylists] = useState<Playlist[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  const esRef = useRef<EventSource | null>(null);
+
+  const refreshPlayer = useCallback(async () => {
+    try { setPlayer(await api.playerState()); } catch (e) { setError(String(e)); }
+  }, []);
+  const refreshQueue = useCallback(async () => {
+    try { setQueue(await api.queue()); } catch (e) { setError(String(e)); }
+  }, []);
+  const refreshDownloads = useCallback(async () => {
+    try { setDownloads(await api.downloads()); } catch (e) { setError(String(e)); }
+  }, []);
+  const refreshPlaylists = useCallback(async () => {
+    try { setPlaylists(await api.playlists()); } catch (e) { setError(String(e)); }
+  }, []);
+
+  const enqueue = useCallback(async (t: Track) => {
+    try { await api.enqueue(t); await refreshQueue(); } catch (e) { setError(String(e)); }
+  }, [refreshQueue]);
+
+  const control = useCallback(async (action: string, payload?: Record<string, unknown>) => {
+    try { await api.playerControl(action, payload); await refreshPlayer(); } catch (e) { setError(String(e)); }
+  }, [refreshPlayer]);
+
+  useEffect(() => {
+    refreshPlayer();
+    refreshQueue();
+    refreshDownloads();
+    refreshPlaylists();
+  }, [refreshPlayer, refreshQueue, refreshDownloads, refreshPlaylists]);
+
+  useEffect(() => {
+    const es = openEvents();
+    esRef.current = es;
+    const onAny = () => {
+      refreshPlayer();
+      refreshQueue();
+      refreshDownloads();
+      refreshPlaylists();
+    };
+    es.addEventListener('download', onAny);
+    es.addEventListener('downloads', onAny);
+    es.addEventListener('queue', onAny);
+    es.addEventListener('player', onAny);
+    es.addEventListener('playlist', onAny);
+    es.addEventListener('playlists', onAny);
+    es.addEventListener('state', onAny);
+    es.onmessage = onAny;
+    es.onerror = () => { /* EventSource auto-reconnects */ };
+    return () => {
+      es.close();
+      esRef.current = null;
+    };
+  }, [refreshPlayer, refreshQueue, refreshDownloads, refreshPlaylists]);
+
+  const ctx = useMemo<AppContext>(() => ({
+    player, queue, downloads, playlists,
+    refreshPlayer, refreshQueue, refreshDownloads, refreshPlaylists,
+    enqueue, control
+  }), [player, queue, downloads, playlists, refreshPlayer, refreshQueue, refreshDownloads, refreshPlaylists, enqueue, control]);
+
+  const tabs: { id: Tab; label: string }[] = [
+    { id: 'search', label: 'Búsqueda' },
+    { id: 'queue', label: 'Cola' },
+    { id: 'library', label: 'Biblioteca' },
+    { id: 'playlists', label: 'Playlists' },
+    { id: 'downloads', label: 'Descargas' },
+    { id: 'settings', label: 'Ajustes' }
+  ];
+
+  return (
+    <div className="app">
+      <aside className="sidebar">
+        <div className="brand">Playme</div>
+        <nav>
+          {tabs.map(t => (
+            <button
+              key={t.id}
+              className={tab === t.id ? 'nav-btn active' : 'nav-btn'}
+              onClick={() => setTab(t.id)}
+            >
+              {t.label}
+            </button>
+          ))}
+        </nav>
+      </aside>
+      <main className="main">
+        {error && <div className="error-banner" onClick={() => setError(null)}>{error}</div>}
+        {tab === 'search' && <SearchScreen ctx={ctx} />}
+        {tab === 'queue' && <QueueScreen ctx={ctx} />}
+        {tab === 'library' && <LibraryScreen ctx={ctx} />}
+        {tab === 'playlists' && <PlaylistsScreen ctx={ctx} />}
+        {tab === 'downloads' && <DownloadsScreen ctx={ctx} />}
+        {tab === 'settings' && <SettingsScreen ctx={ctx} />}
+      </main>
+      <footer className="player-bar">
+        <div className="player-info">
+          {player.current?.thumbnail && <img src={player.current.thumbnail} alt="" className="player-thumb" />}
+          <div>
+            <div className="player-title">{player.current?.title || 'Sin reproducción'}</div>
+            <div className="player-channel">{player.current?.channel || ''}</div>
+          </div>
+        </div>
+        <div className="player-controls">
+          <button onClick={() => control('previous')}>⏮</button>
+          <button onClick={() => control(player.playing ? 'pause' : 'play')}>{player.playing ? '⏸' : '▶'}</button>
+          <button onClick={() => control('next')}>⏭</button>
+        </div>
+        <div className="player-progress">
+          <span>{fmtTime(player.position || 0)}</span>
+          <div className="progress">
+            <div className="progress-fill" style={{ width: `${progressPct(player)}%` }} />
+          </div>
+          <span>{fmtTime(player.duration || player.current?.duration || 0)}</span>
+        </div>
+      </footer>
+    </div>
+  );
+}
+
+export function fmtTime(s: number): string {
+  if (!s || !isFinite(s)) return '0:00';
+  const m = Math.floor(s / 60);
+  const sec = Math.floor(s % 60);
+  return `${m}:${sec.toString().padStart(2, '0')}`;
+}
+
+function progressPct(p: PlayerState): number {
+  const d = p.duration || p.current?.duration || 0;
+  if (!d) return 0;
+  return Math.min(100, Math.max(0, ((p.position || 0) / d) * 100));
+}
