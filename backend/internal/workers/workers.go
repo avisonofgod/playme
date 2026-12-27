@@ -1,0 +1,375 @@
+package workers
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/redis/go-redis/v9"
+
+	"playme/internal/config"
+	"playme/internal/mpv"
+	"playme/internal/redisx"
+)
+
+type Manager struct {
+	rdb     *redis.Client
+	cfg     config.Config
+	player  *mpv.Player
+	cancel  context.CancelFunc
+	wg      sync.WaitGroup
+	mu      sync.Mutex
+	stopped bool
+}
+
+func NewManager(rdb *redis.Client, cfg config.Config, player *mpv.Player) *Manager {
+	return &Manager{rdb: rdb, cfg: cfg, player: player}
+}
+
+func (m *Manager) Start(ctx context.Context) {
+	cctx, cancel := context.WithCancel(ctx)
+	m.cancel = cancel
+	_ = m.rdb.XGroupCreateMkStream(cctx, redisx.StreamDownloads, redisx.ConsumerGroup, "0").Err()
+	m.wg.Add(1)
+	go m.loop(cctx)
+}
+
+func (m *Manager) Stop() {
+	m.mu.Lock()
+	if m.stopped {
+		m.mu.Unlock()
+		return
+	}
+	m.stopped = true
+	m.mu.Unlock()
+	if m.cancel != nil {
+		m.cancel()
+	}
+	m.wg.Wait()
+}
+
+func (m *Manager) loop(ctx context.Context) {
+	defer m.wg.Done()
+	consumer := fmt.Sprintf("worker-%d", os.Getpid())
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		default:
+		}
+		streams, err := m.rdb.XReadGroup(ctx, &redis.XReadGroupArgs{
+			Group:    redisx.ConsumerGroup,
+			Consumer: consumer,
+			Streams:  []string{redisx.StreamDownloads, ">"},
+			Count:    1,
+			Block:    2 * time.Second,
+		}).Result()
+		if err != nil {
+			if err == redis.Nil {
+				continue
+			}
+			if ctx.Err() != nil {
+				return
+			}
+			time.Sleep(500 * time.Millisecond)
+			continue
+		}
+		for _, s := range streams {
+			for _, msg := range s.Messages {
+				m.process(ctx, msg)
+				_ = m.rdb.XAck(ctx, redisx.StreamDownloads, redisx.ConsumerGroup, msg.ID).Err()
+			}
+		}
+	}
+}
+
+func (m *Manager) process(ctx context.Context, msg redis.XMessage) {
+	id, _ := msg.Values["id"].(string)
+	url, _ := msg.Values["url"].(string)
+	format, _ := msg.Values["format"].(string)
+	quality, _ := msg.Values["quality"].(string)
+	videoID, _ := msg.Values["video_id"].(string)
+	title, _ := msg.Values["title"].(string)
+	channel, _ := msg.Values["channel"].(string)
+	thumbnail, _ := msg.Values["thumbnail"].(string)
+	if format == "" {
+		format = "mp3"
+	}
+	if quality == "" {
+		quality = "0"
+	}
+	if url == "" && videoID != "" {
+		url = "https://www.youtube.com/watch?v=" + videoID
+	}
+	if id == "" {
+		id = videoID
+	}
+
+	if _, err := exec.LookPath("yt-dlp"); err != nil {
+		m.fail(ctx, id, "yt-dlp not found")
+		return
+	}
+
+	_ = os.MkdirAll(m.cfg.DownloadDir, 0o755)
+	m.updateDownload(ctx, id, map[string]interface{}{
+		"id": id, "video_id": videoID, "title": title, "channel": channel,
+		"thumbnail": thumbnail, "status": "downloading", "progress": 0,
+	})
+	m.publish(ctx, "download", map[string]interface{}{"id": id, "status": "downloading", "progress": 0})
+
+	outTpl := filepath.Join(m.cfg.DownloadDir, "%(title)s.%(ext)s")
+	cmd := exec.CommandContext(ctx, "yt-dlp", "-x", "--audio-format", format, "--audio-quality", quality, "-o", outTpl, "--newline", url)
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		m.fail(ctx, id, err.Error())
+		return
+	}
+	cmd.Stderr = cmd.Stdout
+	if err := cmd.Start(); err != nil {
+		m.fail(ctx, id, err.Error())
+		return
+	}
+
+	re := regexp.MustCompile(`(\d+(?:\.\d+)?)%`)
+	sc := bufio.NewScanner(stdout)
+	lastPct := -1
+	for sc.Scan() {
+		line := sc.Text()
+		if mm := re.FindStringSubmatch(line); len(mm) == 2 {
+			var pct float64
+			fmt.Sscanf(mm[1], "%f", &pct)
+			if int(pct) != lastPct {
+				lastPct = int(pct)
+				m.updateDownload(ctx, id, map[string]interface{}{"progress": pct, "status": "downloading"})
+				m.publish(ctx, "download", map[string]interface{}{"id": id, "status": "downloading", "progress": pct})
+			}
+		}
+	}
+	if err := cmd.Wait(); err != nil {
+		m.fail(ctx, id, err.Error())
+		return
+	}
+
+	m.updateDownload(ctx, id, map[string]interface{}{"status": "completed", "progress": 100})
+	m.publish(ctx, "download", map[string]interface{}{"id": id, "status": "completed", "progress": 100})
+
+	catalogEntry := map[string]interface{}{
+		"video_id": videoID, "title": title, "channel": channel,
+		"thumbnail": thumbnail, "path": m.cfg.DownloadDir, "format": format,
+		"completed_at": time.Now().UTC().Format(time.RFC3339),
+	}
+	b, _ := json.Marshal(catalogEntry)
+	_ = m.rdb.HSet(ctx, redisx.KeyCatalog, id, string(b)).Err()
+
+	_, _ = m.rdb.XAdd(ctx, &redis.XAddArgs{
+		Stream: redisx.StreamHistory,
+		Values: map[string]interface{}{
+			"video_id": videoID, "title": title, "channel": channel,
+			"played_at": time.Now().UTC().Format(time.RFC3339),
+		},
+	}).Result()
+}
+
+func (m *Manager) fail(ctx context.Context, id, msg string) {
+	m.updateDownload(ctx, id, map[string]interface{}{"status": "error", "error": msg})
+	m.publish(ctx, "download", map[string]interface{}{"id": id, "status": "error", "error": msg})
+}
+
+func (m *Manager) updateDownload(ctx context.Context, id string, fields map[string]interface{}) {
+	if id == "" {
+		return
+	}
+	raw, err := m.rdb.HGet(ctx, redisx.KeyDownloads, id).Result()
+	cur := map[string]interface{}{}
+	if err == nil && raw != "" {
+		_ = json.Unmarshal([]byte(raw), &cur)
+	}
+	for k, v := range fields {
+		cur[k] = v
+	}
+	b, _ := json.Marshal(cur)
+	_ = m.rdb.HSet(ctx, redisx.KeyDownloads, id, string(b)).Err()
+}
+
+func (m *Manager) publish(ctx context.Context, event string, payload map[string]interface{}) {
+	b, _ := json.Marshal(map[string]interface{}{"event": event, "data": payload})
+	_ = m.rdb.Publish(ctx, redisx.ChannelEvents, string(b)).Err()
+}
+
+func (m *Manager) Enqueue(ctx context.Context, payload map[string]interface{}) (string, error) {
+	id, _ := payload["id"].(string)
+	if id == "" {
+		id = fmt.Sprintf("dl-%d", time.Now().UnixNano())
+		payload["id"] = id
+	}
+	payload["status"] = "queued"
+	payload["progress"] = 0
+	b, _ := json.Marshal(payload)
+	if err := m.rdb.HSet(ctx, redisx.KeyDownloads, id, string(b)).Err(); err != nil {
+		return "", err
+	}
+	values := map[string]interface{}{"id": id}
+	for _, k := range []string{"url", "video_id", "title", "channel", "thumbnail", "quality", "format"} {
+		if v, ok := payload[k]; ok {
+			values[k] = fmt.Sprint(v)
+		}
+	}
+	if _, err := m.rdb.XAdd(ctx, &redis.XAddArgs{Stream: redisx.StreamDownloads, Values: values}).Result(); err != nil {
+		return "", err
+	}
+	m.publish(ctx, "download", map[string]interface{}{"id": id, "status": "queued", "progress": 0})
+	return id, nil
+}
+
+func (m *Manager) Delete(ctx context.Context, id string) error {
+	if err := m.rdb.HDel(ctx, redisx.KeyDownloads, id).Err(); err != nil {
+		return err
+	}
+	m.publish(ctx, "download", map[string]interface{}{"id": id, "status": "deleted"})
+	return nil
+}
+
+func (m *Manager) List(ctx context.Context) ([]map[string]interface{}, error) {
+	vals, err := m.rdb.HGetAll(ctx, redisx.KeyDownloads).Result()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]map[string]interface{}, 0, len(vals))
+	for _, v := range vals {
+		var m map[string]interface{}
+		if err := json.Unmarshal([]byte(v), &m); err == nil {
+			out = append(out, m)
+		}
+	}
+	return out, nil
+}
+
+func (m *Manager) Get(ctx context.Context, id string) (map[string]interface{}, error) {
+	raw, err := m.rdb.HGet(ctx, redisx.KeyDownloads, id).Result()
+	if err != nil {
+		return nil, err
+	}
+	var item map[string]interface{}
+	if err := json.Unmarshal([]byte(raw), &item); err != nil {
+		return nil, err
+	}
+	return item, nil
+}
+
+func (m *Manager) PublishEvent(ctx context.Context, event string, payload map[string]interface{}) {
+	m.publish(ctx, event, payload)
+}
+
+func (m *Manager) PublishPlayer(ctx context.Context, payload map[string]interface{}) {
+	b, _ := json.Marshal(payload)
+	_ = m.rdb.Publish(ctx, redisx.ChannelPlayer, string(b)).Err()
+	m.publish(ctx, "player", payload)
+}
+
+func (m *Manager) Player() *mpv.Player { return m.player }
+
+func (m *Manager) Redis() *redis.Client { return m.rdb }
+
+func (m *Manager) Config() config.Config { return m.cfg }
+
+func (m *Manager) HasYtDlp() bool {
+	_, err := exec.LookPath("yt-dlp")
+	return err == nil
+}
+
+func (m *Manager) Search(ctx context.Context, q string, limit int) ([]map[string]interface{}, error) {
+	if !m.HasYtDlp() {
+		return nil, fmt.Errorf("yt-dlp not found")
+	}
+	if limit <= 0 {
+		limit = 10
+	}
+	if limit > 50 {
+		limit = 50
+	}
+	query := fmt.Sprintf("ytsearch%d:%s", limit, q)
+	cmd := exec.CommandContext(ctx, "yt-dlp", query, "--dump-single-json", "--flat-playlist")
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, err
+	}
+	var parsed struct {
+		Entries []struct {
+			ID        string  `json:"id"`
+			Title     string  `json:"title"`
+			Channel   string  `json:"channel"`
+			Uploader  string  `json:"uploader"`
+			Duration  float64 `json:"duration"`
+			Thumbnail string  `json:"thumbnail"`
+			URL       string  `json:"url"`
+		} `json:"entries"`
+	}
+	if err := json.Unmarshal(out, &parsed); err != nil {
+		return nil, err
+	}
+	results := make([]map[string]interface{}, 0, len(parsed.Entries))
+	for _, e := range parsed.Entries {
+		ch := e.Channel
+		if ch == "" {
+			ch = e.Uploader
+		}
+		url := e.URL
+		if url == "" && e.ID != "" {
+			url = "https://www.youtube.com/watch?v=" + e.ID
+		}
+		results = append(results, map[string]interface{}{
+			"video_id": e.ID, "title": e.Title, "channel": ch,
+			"duration": e.Duration, "thumbnail": e.Thumbnail, "url": url,
+		})
+	}
+	return results, nil
+}
+
+func (m *Manager) PlayTrack(ctx context.Context, track map[string]interface{}) error {
+	if !m.player.Available() {
+		return fmt.Errorf("mpv not available")
+	}
+	url, _ := track["url"].(string)
+	if url == "" {
+		if vid, _ := track["video_id"].(string); vid != "" {
+			url = "https://www.youtube.com/watch?v=" + vid
+		}
+	}
+	if url == "" {
+		return fmt.Errorf("track has no url")
+	}
+	m.player.SetCurrent(track)
+	if err := m.player.Load(url); err != nil {
+		return err
+	}
+	m.PublishPlayer(ctx, map[string]interface{}{"status": "playing", "current_track": track})
+	return nil
+}
+
+func (m *Manager) Control(ctx context.Context, action string, value float64) error {
+	if !m.player.Available() {
+		return fmt.Errorf("mpv not available")
+	}
+	switch strings.ToLower(action) {
+	case "play":
+		return m.player.Play()
+	case "pause":
+		return m.player.Pause()
+	case "stop":
+		return m.player.Stop()
+	case "seek":
+		return m.player.Seek(value)
+	case "next", "prev":
+		return nil
+	default:
+		return fmt.Errorf("unknown action: %s", action)
+	}
+}
