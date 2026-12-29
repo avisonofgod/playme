@@ -113,6 +113,17 @@ func (m *Manager) process(ctx context.Context, msg redis.XMessage) {
 	if id == "" {
 		id = videoID
 	}
+	// hardening: url/format/quality vienen del cliente y se pasan a yt-dlp
+	// como argv; una url que empiece por '-' o campos con caracteres raros
+	// podrian interpretarse como flags de yt-dlp.
+	if strings.HasPrefix(url, "-") {
+		m.fail(ctx, id, "invalid url")
+		return
+	}
+	if !campoSeguro(format) || !campoSeguro(quality) {
+		m.fail(ctx, id, "invalid format/quality")
+		return
+	}
 
 	if _, err := exec.LookPath("yt-dlp"); err != nil {
 		m.fail(ctx, id, "yt-dlp not found")
@@ -295,6 +306,10 @@ func (m *Manager) Redis() *redis.Client { return m.rdb }
 
 func (m *Manager) Config() config.Config { return m.cfg }
 
+var reCampoSeguro = regexp.MustCompile(`^[a-zA-Z0-9]{1,12}$`)
+
+func campoSeguro(s string) bool { return reCampoSeguro.MatchString(s) }
+
 func (m *Manager) HasYtDlp() bool {
 	_, err := exec.LookPath("yt-dlp")
 	return err == nil
@@ -370,7 +385,9 @@ func (m *Manager) PlayTrack(ctx context.Context, track map[string]interface{}) e
 	if formato == "" {
 		formato = "mp3"
 	}
-	if titulo != "" {
+	// un titulo con separadores o ".." podria salir del directorio de
+	// descargas (path traversal): en ese caso se reproduce el stream remoto.
+	if titulo != "" && !strings.ContainsAny(titulo, "/\\") && !strings.Contains(titulo, "..") {
 		local := filepath.Join(m.cfg.DownloadDir, titulo+"."+formato)
 		if _, err := os.Stat(local); err == nil {
 			url = local

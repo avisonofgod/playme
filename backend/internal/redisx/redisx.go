@@ -8,10 +8,10 @@ import (
 )
 
 const (
-	StreamDownloads = "stream:playme:downloads"
-	StreamHistory   = "stream:playme:history"
-	ChannelEvents   = "channel:playme:events"
-	ChannelPlayer   = "channel:playme:player"
+	StreamDownloads = "iavi:playme:stream:downloads"
+	StreamHistory   = "iavi:playme:stream:history"
+	ChannelEvents   = "iavi:playme:channel:events"
+	ChannelPlayer   = "iavi:playme:channel:player"
 	ConsumerGroup   = "playme-workers"
 
 	KeyQueue     = "iavi:playme:queue"

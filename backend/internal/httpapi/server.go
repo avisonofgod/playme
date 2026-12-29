@@ -150,6 +150,10 @@ func (s *Server) handleDownloads(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusBadRequest, err.Error())
 			return
 		}
+		if body == nil {
+			writeErr(w, http.StatusBadRequest, "empty body")
+			return
+		}
 		id, err := s.wm.Enqueue(r.Context(), body)
 		if err != nil {
 			writeErr(w, http.StatusInternalServerError, err.Error())
@@ -249,6 +253,9 @@ func (s *Server) handleFavorites(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusBadRequest, err.Error())
 			return
 		}
+		if body == nil {
+			body = map[string]interface{}{}
+		}
 		body["added_at"] = time.Now().UTC().Format(time.RFC3339)
 		b, _ := json.Marshal(body)
 		_ = s.rdb.LPush(r.Context(), redisx.KeyFavorites, string(b)).Err()
@@ -287,6 +294,9 @@ func (s *Server) handleHistory(w http.ResponseWriter, r *http.Request) {
 		if err := decode(r, &body); err != nil {
 			writeErr(w, http.StatusBadRequest, err.Error())
 			return
+		}
+		if body == nil {
+			body = map[string]interface{}{}
 		}
 		if _, ok := body["played_at"]; !ok {
 			body["played_at"] = time.Now().UTC().Format(time.RFC3339)
@@ -345,20 +355,21 @@ func (s *Server) handleQueueEnqueue(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	var body struct {
-		Track map[string]interface{} `json:"track"`
-	}
-	if err := decode(r, &body); err != nil {
+	var payload map[string]interface{}
+	if err := decode(r, &payload); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if body.Track == nil {
-		var direct map[string]interface{}
-		if err := decode(r, &direct); err == nil && direct != nil {
-			body.Track = direct
+	// se acepta {"track": {...}} o la pista directamente como cuerpo; la
+	// version anterior re-decodificaba un body ya consumido y el fallback
+	// nunca funcionaba.
+	track, _ := payload["track"].(map[string]interface{})
+	if track == nil {
+		if _, ok := payload["video_id"]; ok {
+			track = payload
 		}
 	}
-	if body.Track == nil {
+	if track == nil {
 		writeErr(w, http.StatusBadRequest, "track required")
 		return
 	}
@@ -368,7 +379,7 @@ func (s *Server) handleQueueEnqueue(w http.ResponseWriter, r *http.Request) {
 		_ = json.Unmarshal([]byte(raw), &q)
 	}
 	vacia := len(q) == 0
-	q = append(q, body.Track)
+	q = append(q, track)
 	b, _ := json.Marshal(q)
 	_ = s.rdb.Set(r.Context(), redisx.KeyQueue, string(b), 0).Err()
 	if vacia {
@@ -559,10 +570,33 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		b, _ := json.Marshal(body)
+		if body == nil {
+			body = map[string]interface{}{}
+		}
+		// PUT parcial: mergear con lo existente en vez de reemplazar — un cliente
+		// que envia solo {"theme":"light"} no debe borrar quality/format/etc.
+		merged := map[string]interface{}{}
+		if raw, err := s.rdb.Get(r.Context(), redisx.KeySettings).Result(); err == nil && raw != "" {
+			_ = json.Unmarshal([]byte(raw), &merged)
+			if merged == nil {
+				merged = map[string]interface{}{}
+			}
+		}
+		for k, v := range body {
+			merged[k] = v
+		}
+		b, _ := json.Marshal(merged)
 		_ = s.rdb.Set(r.Context(), redisx.KeySettings, string(b), 0).Err()
-		s.wm.PublishEvent(r.Context(), "settings", body)
-		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+		s.wm.PublishEvent(r.Context(), "settings", merged)
+		// el frontend espera los settings completos actualizados (como el GET);
+		// con {"status":"ok"} la pantalla de ajustes quedaba rota al guardar
+		out := map[string]interface{}{
+			"quality": "0", "format": "mp3", "download_dir": s.cfg.DownloadDir, "theme": "dark",
+		}
+		for k, v := range merged {
+			out[k] = v
+		}
+		writeJSON(w, http.StatusOK, out)
 	default:
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
 	}
@@ -581,28 +615,35 @@ func (s *Server) handlePlayerControl(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	var body struct {
-		Action string  `json:"action"`
-		Value  float64 `json:"value"`
+		Action string   `json:"action"`
+		Value  *float64 `json:"value"`
 	}
 	if err := decode(r, &body); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	valor := 0.0
+	if body.Value != nil {
+		valor = *body.Value
+	}
 	if body.Action == "play" {
-		if body.Value > 0 {
-			s.wm.SetIndex(int(body.Value))
+		if body.Value != nil && valor >= 0 {
+			// value presente = indice explicito de la cola (incluido 0; antes un
+			// 0 se confundia con "sin valor" y no se podia reproducir la primera
+			// pista de forma explicita)
+			s.wm.SetIndex(int(valor))
 		} else if raw, err := s.rdb.Get(r.Context(), redisx.KeyQueueIndex).Result(); err == nil && raw != "" {
 			if idx, err := strconv.Atoi(raw); err == nil {
-				body.Value = float64(idx)
+				valor = float64(idx)
 				s.wm.SetIndex(idx)
 			}
 		}
 	}
-	if err := s.wm.Control(r.Context(), body.Action, body.Value); err != nil {
+	if err := s.wm.Control(r.Context(), body.Action, valor); err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	s.wm.PublishPlayer(r.Context(), map[string]interface{}{"action": body.Action, "value": body.Value})
+	s.wm.PublishPlayer(r.Context(), map[string]interface{}{"action": body.Action, "value": valor})
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
@@ -611,6 +652,7 @@ func (s *Server) handlePlayerState(w http.ResponseWriter, r *http.Request) {
 	st := s.player.Snapshot()
 	writeJSON(w, http.StatusOK, map[string]interface{}{
 		"status":        st.Status,
+		"playing":       st.Playing,
 		"current_track": st.Current,
 		"position":      st.Position,
 		"duration":      st.Duration,

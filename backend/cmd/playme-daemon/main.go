@@ -45,7 +45,7 @@ func main() {
 	if err := player.Start(ctx); err != nil {
 		log.Printf("mpv start: %v", err)
 	}
-	defer player.Stop()
+	defer player.Shutdown()
 
 	wm := workers.NewManager(rdb, cfg, player)
 	wm.Start(ctx)
@@ -79,7 +79,7 @@ func main() {
 		log.Printf("http shutdown: %v", err)
 	}
 	wm.Stop()
-	player.Stop()
+	player.Shutdown()
 	_ = rdb.Close()
 	log.Printf("bye")
 }

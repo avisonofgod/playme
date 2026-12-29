@@ -74,6 +74,20 @@ func (p *Player) Start(ctx context.Context) error {
 	p.cmd = cmd
 	p.mu.Unlock()
 
+	// reaper: sin Wait() un mpv muerto quedaba zombie y available quedaba
+	// en true aunque el proceso ya no existiera.
+	go func(c *exec.Cmd) {
+		_ = c.Wait()
+		p.mu.Lock()
+		if p.cmd == c {
+			p.available = false
+			p.conn = nil
+			p.state.Playing = false
+			p.state.Status = "stopped"
+		}
+		p.mu.Unlock()
+	}(cmd)
+
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		if _, err := os.Stat(p.sock); err == nil {
@@ -107,6 +121,18 @@ func (p *Player) readLoop(conn net.Conn) {
 		}
 		p.handleEvent(msg)
 	}
+	// la conexion persistente murio (mpv cayo o se reinicio): marcar no
+	// disponible para que el arranque perezoso de Control/PlayTrack lo
+	// levante de nuevo; antes available quedaba true para siempre y el
+	// reproductor moria hasta reiniciar el daemon.
+	p.mu.Lock()
+	if p.conn == conn {
+		p.conn = nil
+	}
+	p.available = false
+	p.state.Playing = false
+	p.state.Status = "stopped"
+	p.mu.Unlock()
 }
 
 func (p *Player) handleEvent(msg map[string]interface{}) {
@@ -255,8 +281,12 @@ func propInterfaceID(prop interface{}) int {
 		return 1
 	case "duration":
 		return 2
-	default:
+	case "pause":
 		return 3
+	case "volume":
+		return 4
+	default:
+		return 9
 	}
 }
 
@@ -302,6 +332,27 @@ func (p *Player) SetVolume(v float64) error {
 	return p.send([]interface{}{"set_property", "volume", v})
 }
 
+// Shutdown termina el proceso mpv (Stop solo detiene la reproduccion): sin
+// esto cada reinicio del daemon dejaba un mpv huerfano corriendo.
+func (p *Player) Shutdown() {
+	_ = p.send([]interface{}{"quit"})
+	p.mu.Lock()
+	cmd := p.cmd
+	p.mu.Unlock()
+	if cmd == nil || cmd.Process == nil {
+		return
+	}
+	// el reaper de Start reapa el proceso; aqui solo esperamos un poco y
+	// forzamos Kill si mpv ignora el quit
+	for i := 0; i < 20; i++ {
+		if cmd.ProcessState != nil {
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	_ = cmd.Process.Kill()
+}
+
 // Sync refresca el estado preguntando a mpv por IPC. Los property-change del
 // readLoop pueden perderse (conexion persistente caida tras un reload de mpv):
 // sin esto /player/state se queda en 0:00 aunque mpv este sonando.
@@ -332,6 +383,7 @@ func (p *Player) Sync() {
 	}
 	vals := map[int]float64{}
 	pausa, idle := false, false
+	recibidas := 0
 	sc := bufio.NewScanner(conn)
 	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 	for sc.Scan() {
@@ -354,7 +406,8 @@ func (p *Player) Sync() {
 		if d, ok := msg["data"].(float64); ok {
 			vals[int(rid)] = d
 		}
-		if len(vals) == 3 && rid == 9105 {
+		recibidas++
+		if recibidas >= len(props) {
 			break
 		}
 	}
