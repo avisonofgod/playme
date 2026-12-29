@@ -130,3 +130,43 @@
   opacity: 0.5;
   cursor: not-allowed;
 }
+
+/* búsqueda paginada y reproductor de playlist */
+.search-results { touch-action: pan-y; }
+.pagination-controls {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 12px 0 4px;
+  color: var(--muted, #9aa4b2);
+}
+.pagination-controls button {
+  min-width: 36px;
+  height: 32px;
+  border-radius: 8px;
+}
+.playlist-player {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 12px;
+  margin: 10px 0 12px;
+  border: 1px solid rgba(255,255,255,0.12);
+  border-radius: 12px;
+  background: rgba(255,255,255,0.05);
+}
+.playlist-player div {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.playlist-player span {
+  color: var(--muted, #9aa4b2);
+  font-size: 0.88rem;
+}
+.play-playlist-btn {
+  white-space: nowrap;
+}

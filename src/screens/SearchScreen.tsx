@@ -1,7 +1,7 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { api, type Playlist, type Track } from '../api/client';
 import type { AppContext } from '../App';
-import { fmtTime } from '../App';
+import { fmtTime, SEARCH_PAGE_SIZE } from '../App';
 
 function trackForPlaylist(t: Track): Track {
   return {
@@ -14,24 +14,37 @@ function trackForPlaylist(t: Track): Track {
 }
 
 export default function SearchScreen({ ctx }: { ctx: AppContext }) {
-  const [q, setQ] = useState('');
-  const [results, setResults] = useState<Track[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [err, setErr] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [pickerFor, setPickerFor] = useState<Track | null>(null);
   const [pickerErr, setPickerErr] = useState<string | null>(null);
   const [newPlaylistName, setNewPlaylistName] = useState('');
   const [savingPlaylist, setSavingPlaylist] = useState(false);
+  const touchStartX = useRef<number | null>(null);
+
+  const page = ctx.search.page;
+  const pageStart = page * SEARCH_PAGE_SIZE;
+  const visibleResults = ctx.search.results.slice(pageStart, pageStart + SEARCH_PAGE_SIZE);
+  const hasLoadedNext = ctx.search.results.length > (page + 1) * SEARCH_PAGE_SIZE;
+  const canNext = !ctx.search.loading && ctx.search.results.length > 0 && (hasLoadedNext || !ctx.search.exhausted);
 
   async function doSearch(e: React.FormEvent) {
     e.preventDefault();
-    if (!q.trim()) return;
-    setLoading(true); setErr(null); setNotice(null);
-    try {
-      setResults(await api.search(q.trim()));
-    } catch (e) { setErr(String(e)); }
-    finally { setLoading(false); }
+    setNotice(null);
+    await ctx.performSearch();
+  }
+
+  function handleTouchStart(e: React.TouchEvent<HTMLDivElement>) {
+    touchStartX.current = e.touches[0]?.clientX ?? null;
+  }
+
+  function handleTouchEnd(e: React.TouchEvent<HTMLDivElement>) {
+    if (touchStartX.current === null) return;
+    const endX = e.changedTouches[0]?.clientX ?? touchStartX.current;
+    const dx = endX - touchStartX.current;
+    touchStartX.current = null;
+    if (Math.abs(dx) < 45) return;
+    if (dx < 0 && canNext) void ctx.goToSearchPage(page + 1);
+    if (dx > 0 && page > 0) void ctx.goToSearchPage(page - 1);
   }
 
   function openPlaylistPicker(t: Track) {
@@ -87,33 +100,41 @@ export default function SearchScreen({ ctx }: { ctx: AppContext }) {
       <h1>Búsqueda</h1>
       <form className="search-form" onSubmit={doSearch}>
         <input
-          value={q}
-          onChange={e => setQ(e.target.value)}
+          value={ctx.search.query}
+          onChange={e => ctx.setSearchQuery(e.target.value)}
           placeholder="Buscar en YouTube..."
           autoFocus
         />
-        <button type="submit" disabled={loading}>{loading ? 'Buscando...' : 'Buscar'}</button>
+        <button type="submit" disabled={ctx.search.loading}>{ctx.search.loading ? 'Buscando...' : 'Buscar'}</button>
       </form>
-      {err && <div className="error-banner">{err}</div>}
+      {ctx.search.error && <div className="error-banner">{ctx.search.error}</div>}
       {notice && <div className="success-banner" onClick={() => setNotice(null)}>{notice}</div>}
-      <div className="track-list">
-        {results.map(t => (
-          <div key={t.video_id} className="track-row">
-            {t.thumbnail && <img src={t.thumbnail} alt="" className="track-thumb" />}
-            <div className="track-meta">
-              <div className="track-title">{t.title}</div>
-              <div className="track-channel">{t.channel || ''}</div>
+      <div className="search-results" onTouchStart={handleTouchStart} onTouchEnd={handleTouchEnd}>
+        <div className="track-list">
+          {visibleResults.map((t, i) => (
+            <div key={`${t.video_id}-${pageStart + i}`} className="track-row">
+              {t.thumbnail && <img src={t.thumbnail} alt="" className="track-thumb" />}
+              <div className="track-meta">
+                <div className="track-title">{t.title}</div>
+                <div className="track-channel">{t.channel || ''}</div>
+              </div>
+              <div className="track-duration">{fmtTime(t.duration || 0)}</div>
+              <div className="track-actions">
+                <button onClick={() => ctx.enqueue(t)}>Encolar</button>
+                <button title="Añadir a playlist" onClick={() => openPlaylistPicker(t)}>★</button>
+                <button onClick={() => api.createDownload({ video_id: t.video_id, title: t.title }).then(() => ctx.refreshDownloads()).catch(() => {})}>⬇</button>
+              </div>
             </div>
-            <div className="track-duration">{fmtTime(t.duration || 0)}</div>
-            <div className="track-actions">
-              <button title="Reproducir ahora" onClick={() => ctx.playNow(t)}>▶</button>
-              <button onClick={() => ctx.enqueue(t)}>Encolar</button>
-              <button title="Añadir a playlist" onClick={() => openPlaylistPicker(t)}>★</button>
-              <button onClick={() => api.createDownload({ video_id: t.video_id, title: t.title }).then(() => ctx.refreshDownloads()).catch(() => {})}>⬇</button>
-            </div>
+          ))}
+          {!ctx.search.loading && ctx.search.results.length === 0 && <div className="empty">Sin resultados</div>}
+        </div>
+        {ctx.search.results.length > 0 && (
+          <div className="pagination-controls">
+            <button type="button" aria-label="Página anterior" disabled={page === 0 || ctx.search.loading} onClick={() => void ctx.goToSearchPage(page - 1)}>{'<'}</button>
+            <span>Página {page + 1} · {ctx.search.results.length} resultados cargados</span>
+            <button type="button" aria-label="Página siguiente" disabled={!canNext} onClick={() => void ctx.goToSearchPage(page + 1)}>{'>'}</button>
           </div>
-        ))}
-        {!loading && results.length === 0 && <div className="empty">Sin resultados</div>}
+        )}
       </div>
 
       {pickerFor && (

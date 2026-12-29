@@ -7,9 +7,26 @@ export default function PlaylistsScreen({ ctx }: { ctx: AppContext }) {
   const [selected, setSelected] = useState<Playlist | null>(null);
   const [name, setName] = useState('');
   const [err, setErr] = useState<string | null>(null);
+  const [playing, setPlaying] = useState(false);
 
   async function open(id: string) {
     try { setSelected(await api.playlist(id)); } catch (e) { setErr(String(e)); }
+  }
+
+  async function playPlaylist(pl: Playlist, startIndex = 0) {
+    const tracks = pl.tracks || [];
+    if (tracks.length === 0 || playing) return;
+    setPlaying(true);
+    setErr(null);
+    try {
+      await api.setQueue(tracks, startIndex);
+      await api.playerControl('play', { value: startIndex });
+      await Promise.all([ctx.refreshQueue(), ctx.refreshPlayer()]);
+    } catch (e) {
+      setErr(String(e));
+    } finally {
+      setPlaying(false);
+    }
   }
 
   async function create(e: React.FormEvent) {
@@ -58,6 +75,19 @@ export default function PlaylistsScreen({ ctx }: { ctx: AppContext }) {
             <>
               <h2>{selected.name}</h2>
               {selected.description && <p>{selected.description}</p>}
+              <div className="playlist-player">
+                <div>
+                  <strong>Reproductor de playlist</strong>
+                  <span>{(selected.tracks || []).length} pistas · {selected.name}</span>
+                </div>
+                <button
+                  className="play-playlist-btn"
+                  disabled={(selected.tracks || []).length === 0 || playing}
+                  onClick={() => void playPlaylist(selected, 0)}
+                >
+                  ▶ Reproducir playlist
+                </button>
+              </div>
               <div className="track-list">
                 {(selected.tracks || []).map((t: Track, i: number) => (
                   <div key={`${t.video_id}-${i}`} className="track-row">
@@ -68,6 +98,7 @@ export default function PlaylistsScreen({ ctx }: { ctx: AppContext }) {
                     </div>
                     <div className="track-duration">{fmtTime(t.duration || 0)}</div>
                     <div className="track-actions">
+                      <button title="Reproducir playlist desde aquí" disabled={playing} onClick={() => void playPlaylist(selected, i)}>▶</button>
                       <button onClick={() => ctx.enqueue(t)}>Encolar</button>
                       <button onClick={() => removeTrack(selected, t.video_id)}>✕</button>
                     </div>

@@ -8,6 +8,17 @@ import SettingsScreen from './screens/SettingsScreen';
 
 export type Tab = 'search' | 'queue' | 'playlists' | 'downloads' | 'settings';
 
+export const SEARCH_PAGE_SIZE = 10;
+
+export type SearchState = {
+  query: string;
+  results: Track[];
+  page: number;
+  loading: boolean;
+  error: string | null;
+  exhausted: boolean;
+};
+
 export type AppContext = {
   player: PlayerState;
   queue: Track[];
@@ -21,6 +32,10 @@ export type AppContext = {
   playNow: (t: Track) => Promise<void>;
   control: (action: string, payload?: Record<string, unknown>) => Promise<void>;
   shuffleQueue: () => Promise<void>;
+  search: SearchState;
+  setSearchQuery: (query: string) => void;
+  performSearch: () => Promise<void>;
+  goToSearchPage: (page: number) => Promise<void>;
 };
 
 export default function App() {
@@ -29,6 +44,14 @@ export default function App() {
   const [queue, setQueue] = useState<Track[]>([]);
   const [downloads, setDownloads] = useState<Download[]>([]);
   const [playlists, setPlaylists] = useState<Playlist[]>([]);
+  const [search, setSearch] = useState<SearchState>({
+    query: '',
+    results: [],
+    page: 0,
+    loading: false,
+    error: null,
+    exhausted: false,
+  });
   const [error, setError] = useState<string | null>(null);
   const [shuffleOk, setShuffleOk] = useState(false);
   const esRef = useRef<EventSource | null>(null);
@@ -45,6 +68,62 @@ export default function App() {
   const refreshPlaylists = useCallback(async () => {
     try { setPlaylists(await api.playlists()); } catch (e) { setError(String(e)); }
   }, []);
+
+  const setSearchQuery = useCallback((query: string) => {
+    setSearch(s => ({ ...s, query }));
+  }, []);
+
+  const performSearch = useCallback(async () => {
+    const q = search.query.trim();
+    if (!q || search.loading) return;
+    setSearch(s => ({ ...s, loading: true, error: null }));
+    try {
+      const results = await api.search(q, 10);
+      setSearch(s => ({
+        ...s,
+        results,
+        page: 0,
+        loading: false,
+        error: null,
+        exhausted: results.length < 10,
+      }));
+    } catch (e) {
+      setSearch(s => ({ ...s, loading: false, error: String(e) }));
+    }
+  }, [search.query, search.loading]);
+
+  const goToSearchPage = useCallback(async (targetPage: number) => {
+    const q = search.query.trim();
+    if (!q || targetPage < 0 || targetPage === search.page || search.loading) return;
+    const start = targetPage * 10;
+    const needed = start + 10;
+    const hasTargetRows = search.results.length > start;
+
+    if (search.exhausted) {
+      if (hasTargetRows) setSearch(s => ({ ...s, page: targetPage }));
+      return;
+    }
+    if (search.results.length >= needed) {
+      setSearch(s => ({ ...s, page: targetPage }));
+      return;
+    }
+
+    setSearch(s => ({ ...s, loading: true, error: null }));
+    try {
+      const results = await api.search(q, needed);
+      const exhausted = results.length < needed;
+      setSearch(s => ({
+        ...s,
+        results,
+        page: results.length > start ? targetPage : s.page,
+        loading: false,
+        error: null,
+        exhausted,
+      }));
+    } catch (e) {
+      setSearch(s => ({ ...s, loading: false, error: String(e) }));
+    }
+  }, [search]);
 
   const enqueue = useCallback(async (t: Track) => {
     try { await api.enqueue(t); await refreshQueue(); } catch (e) { setError(String(e)); }
@@ -137,8 +216,9 @@ export default function App() {
   const ctx = useMemo<AppContext>(() => ({
     player, queue, downloads, playlists,
     refreshPlayer, refreshQueue, refreshDownloads, refreshPlaylists,
-    enqueue, playNow, control, shuffleQueue
-  }), [player, queue, downloads, playlists, refreshPlayer, refreshQueue, refreshDownloads, refreshPlaylists, enqueue, playNow, control, shuffleQueue]);
+    enqueue, playNow, control, shuffleQueue,
+    search, setSearchQuery, performSearch, goToSearchPage
+  }), [player, queue, downloads, playlists, refreshPlayer, refreshQueue, refreshDownloads, refreshPlaylists, enqueue, playNow, control, shuffleQueue, search, setSearchQuery, performSearch, goToSearchPage]);
 
   const tabs: { id: Tab; label: string }[] = [
     { id: 'search', label: 'Búsqueda' },

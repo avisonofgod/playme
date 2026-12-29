@@ -45,6 +45,7 @@ export default function QueueScreen({ ctx }: { ctx: AppContext }) {
             </div>
             <div className="track-duration">{fmtTime(t.duration || 0)}</div>
             <div className="track-actions">
+              <button title="Reproducir desde aquí" onClick={() => ctx.control('play', { value: i })}>▶</button>
               <button onClick={() => remove(i)}>✕</button>
             </div>
           </div>

@@ -76,8 +76,10 @@ async function request<T = unknown>(path: string, init?: RequestInit): Promise<T
 }
 
 export const api = {
-  search: async (q: string): Promise<Track[]> => {
-    const d = await request(`/search?q=${encodeURIComponent(q)}`);
+  search: async (q: string, limit?: number): Promise<Track[]> => {
+    const params = new URLSearchParams({ q });
+    if (limit !== undefined) params.set('limit', String(limit));
+    const d = await request(`/search?${params.toString()}`);
     return unwrap<Track>(d);
   },
   queue: async (): Promise<Track[]> => {
