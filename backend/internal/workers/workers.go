@@ -35,6 +35,24 @@ func NewManager(rdb *redis.Client, cfg config.Config, player *mpv.Player) *Manag
 	return &Manager{rdb: rdb, cfg: cfg, player: player}
 }
 
+// downloadDir resuelve el directorio configurado en /api/v1/settings en cada
+// descarga; cfg.DownloadDir queda como valor inicial si aun no hay ajustes.
+func (m *Manager) downloadDir(ctx context.Context) string {
+	dir := m.cfg.DownloadDir
+	raw, err := m.rdb.Get(ctx, redisx.KeySettings).Result()
+	if err != nil || raw == "" {
+		return dir
+	}
+	var settings map[string]interface{}
+	if json.Unmarshal([]byte(raw), &settings) != nil {
+		return dir
+	}
+	if v, ok := settings["download_dir"].(string); ok && strings.TrimSpace(v) != "" {
+		dir = v
+	}
+	return dir
+}
+
 func (m *Manager) Start(ctx context.Context) {
 	cctx, cancel := context.WithCancel(ctx)
 	m.cancel = cancel
@@ -130,14 +148,15 @@ func (m *Manager) process(ctx context.Context, msg redis.XMessage) {
 		return
 	}
 
-	_ = os.MkdirAll(m.cfg.DownloadDir, 0o755)
+	downloadDir := m.downloadDir(ctx)
+	_ = os.MkdirAll(downloadDir, 0o755)
 	m.updateDownload(ctx, id, map[string]interface{}{
 		"id": id, "video_id": videoID, "title": title, "channel": channel,
 		"thumbnail": thumbnail, "status": "downloading", "progress": 0,
 	})
 	m.publish(ctx, "download", map[string]interface{}{"id": id, "status": "downloading", "progress": 0})
 
-	outTpl := filepath.Join(m.cfg.DownloadDir, "%(title)s.%(ext)s")
+	outTpl := filepath.Join(downloadDir, "%(title)s.%(ext)s")
 	cmd := exec.CommandContext(ctx, "yt-dlp", "-x", "--audio-format", format, "--audio-quality", quality, "-o", outTpl, "--newline", url)
 	var tailMu sync.Mutex
 	tail := ""
@@ -189,7 +208,7 @@ func (m *Manager) process(ctx context.Context, msg redis.XMessage) {
 
 	catalogEntry := map[string]interface{}{
 		"video_id": videoID, "title": title, "channel": channel,
-		"thumbnail": thumbnail, "path": m.cfg.DownloadDir, "format": format,
+		"thumbnail": thumbnail, "path": downloadDir, "format": format,
 		"completed_at": time.Now().UTC().Format(time.RFC3339),
 	}
 	b, _ := json.Marshal(catalogEntry)
