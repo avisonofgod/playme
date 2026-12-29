@@ -42,6 +42,7 @@ export default function SearchScreen({ ctx }: { ctx: AppContext }) {
             </div>
             <div className="track-duration">{fmtTime(t.duration || 0)}</div>
             <div className="track-actions">
+              <button title="Reproducir ahora" onClick={() => ctx.playNow(t)}>▶</button>
               <button onClick={() => ctx.enqueue(t)}>Encolar</button>
               <button onClick={() => api.addFavorite(t).catch(() => {})}>★</button>
               <button onClick={() => api.createDownload({ video_id: t.video_id, title: t.title }).then(() => ctx.refreshDownloads()).catch(() => {})}>⬇</button>

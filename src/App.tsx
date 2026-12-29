@@ -19,6 +19,7 @@ export type AppContext = {
   refreshDownloads: () => Promise<void>;
   refreshPlaylists: () => Promise<void>;
   enqueue: (t: Track) => Promise<void>;
+  playNow: (t: Track) => Promise<void>;
   control: (action: string, payload?: Record<string, unknown>) => Promise<void>;
 };
 
@@ -47,6 +48,18 @@ export default function App() {
   const enqueue = useCallback(async (t: Track) => {
     try { await api.enqueue(t); await refreshQueue(); } catch (e) { setError(String(e)); }
   }, [refreshQueue]);
+
+  // reproduce una pista inmediatamente: la encola y salta el indice a su
+  // posicion (la ultima). value se envia siempre, incluso 0, para que sea
+  // explicito y no dependa del indice guardado en redis.
+  const playNow = useCallback(async (t: Track) => {
+    try {
+      await api.enqueue(t);
+      const q = await api.queue();
+      await api.playerControl('play', { value: q.length - 1 });
+      await Promise.all([refreshQueue(), refreshPlayer()]);
+    } catch (e) { setError(String(e)); }
+  }, [refreshQueue, refreshPlayer]);
 
   const control = useCallback(async (action: string, payload?: Record<string, unknown>) => {
     try { await api.playerControl(action, payload); await refreshPlayer(); } catch (e) { setError(String(e)); }
@@ -92,8 +105,8 @@ export default function App() {
   const ctx = useMemo<AppContext>(() => ({
     player, queue, downloads, playlists,
     refreshPlayer, refreshQueue, refreshDownloads, refreshPlaylists,
-    enqueue, control
-  }), [player, queue, downloads, playlists, refreshPlayer, refreshQueue, refreshDownloads, refreshPlaylists, enqueue, control]);
+    enqueue, playNow, control
+  }), [player, queue, downloads, playlists, refreshPlayer, refreshQueue, refreshDownloads, refreshPlaylists, enqueue, playNow, control]);
 
   const tabs: { id: Tab; label: string }[] = [
     { id: 'search', label: 'Búsqueda' },
