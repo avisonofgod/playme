@@ -7,26 +7,13 @@ export default function PlaylistsScreen({ ctx }: { ctx: AppContext }) {
   const [selected, setSelected] = useState<Playlist | null>(null);
   const [name, setName] = useState('');
   const [err, setErr] = useState<string | null>(null);
-  const [playing, setPlaying] = useState(false);
 
   async function open(id: string) {
-    try { setSelected(await api.playlist(id)); } catch (e) { setErr(String(e)); }
-  }
-
-  async function playPlaylist(pl: Playlist, startIndex = 0) {
-    const tracks = pl.tracks || [];
-    if (tracks.length === 0 || playing) return;
-    setPlaying(true);
-    setErr(null);
     try {
-      await api.setQueue(tracks, startIndex);
-      await api.playerControl('play', { value: startIndex });
-      await Promise.all([ctx.refreshQueue(), ctx.refreshPlayer()]);
-    } catch (e) {
-      setErr(String(e));
-    } finally {
-      setPlaying(false);
-    }
+      const pl = await api.playlist(id);
+      setSelected(pl);
+      ctx.selectPlaylistContext(pl.id, pl.tracks || []);
+    } catch (e) { setErr(String(e)); }
   }
 
   async function create(e: React.FormEvent) {
@@ -42,15 +29,28 @@ export default function PlaylistsScreen({ ctx }: { ctx: AppContext }) {
   async function removeTrack(pl: Playlist, videoId: string) {
     try {
       await api.removeTrackFromPlaylist(pl.id, videoId);
-      setSelected(await api.playlist(pl.id));
+      const fresh = await api.playlist(pl.id);
+      setSelected(fresh);
+      ctx.selectPlaylistContext(fresh.id, fresh.tracks || []);
+      await ctx.refreshPlaylists();
     } catch (e) { setErr(String(e)); }
   }
 
   useEffect(() => {
-    if (selected) {
-      api.playlist(selected.id).then(setSelected).catch(() => {});
-    }
+    if (!selected) return;
+    api.playlist(selected.id)
+      .then(pl => {
+        setSelected(pl);
+        ctx.selectPlaylistContext(pl.id, pl.tracks || []);
+      })
+      .catch(() => {});
+    // Solo interesa revalidar cuando cambia el listado de playlists.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ctx.playlists]);
+
+  const playlistCtxId = selected ? `playlist:${selected.id}` : null;
+  const lastId = playlistCtxId ? ctx.playbackContexts[playlistCtxId]?.lastId ?? null : null;
+  const tracks = selected?.tracks || [];
 
   return (
     <section className="screen">
@@ -75,36 +75,45 @@ export default function PlaylistsScreen({ ctx }: { ctx: AppContext }) {
             <>
               <h2>{selected.name}</h2>
               {selected.description && <p>{selected.description}</p>}
-              <div className="playlist-player">
-                <div>
-                  <strong>Reproductor de playlist</strong>
-                  <span>{(selected.tracks || []).length} pistas · {selected.name}</span>
-                </div>
-                <button
-                  className="play-playlist-btn"
-                  disabled={(selected.tracks || []).length === 0 || playing}
-                  onClick={() => void playPlaylist(selected, 0)}
-                >
-                  ▶ Reproducir playlist
-                </button>
-              </div>
+              <p className="context-hint">Toca una pista para reproducir esta playlist desde ese punto.</p>
               <div className="track-list">
-                {(selected.tracks || []).map((t: Track, i: number) => (
-                  <div key={`${t.video_id}-${i}`} className="track-row">
+                {tracks.map((t: Track, i: number) => (
+                  <div
+                    key={`${t.video_id}-${i}`}
+                    className={t.video_id === lastId ? 'track-row playable last-played' : 'track-row playable'}
+                    role="button"
+                    tabIndex={0}
+                    title="Reproducir esta playlist desde aquí"
+                    onClick={() => selected && void ctx.playFromContext(`playlist:${selected.id}`, tracks, i)}
+                    onKeyDown={(e) => {
+                      if ((e.key === 'Enter' || e.key === ' ') && selected) {
+                        e.preventDefault();
+                        void ctx.playFromContext(`playlist:${selected.id}`, tracks, i);
+                      }
+                    }}
+                  >
                     {t.thumbnail && <img src={t.thumbnail} alt="" className="track-thumb" />}
                     <div className="track-meta">
                       <div className="track-title">{t.title}</div>
                       <div className="track-channel">{t.channel || ''}</div>
                     </div>
+                    {t.video_id === lastId && <span className="last-played-badge">última</span>}
                     <div className="track-duration">{fmtTime(t.duration || 0)}</div>
                     <div className="track-actions">
-                      <button title="Reproducir playlist desde aquí" disabled={playing} onClick={() => void playPlaylist(selected, i)}>▶</button>
-                      <button onClick={() => ctx.enqueue(t)}>Encolar</button>
-                      <button onClick={() => removeTrack(selected, t.video_id)}>✕</button>
+                      <button
+                        type="button"
+                        title="Quitar de la playlist"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void removeTrack(selected, t.video_id);
+                        }}
+                      >
+                        ✕
+                      </button>
                     </div>
                   </div>
                 ))}
-                {(selected.tracks || []).length === 0 && <div className="empty">Playlist vacía</div>}
+                {tracks.length === 0 && <div className="empty">Playlist vacía</div>}
               </div>
             </>
           ) : <div className="empty">Selecciona una playlist</div>}

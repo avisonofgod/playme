@@ -26,6 +26,7 @@ export default function SearchScreen({ ctx }: { ctx: AppContext }) {
   const visibleResults = ctx.search.results.slice(pageStart, pageStart + SEARCH_PAGE_SIZE);
   const hasLoadedNext = ctx.search.results.length > (page + 1) * SEARCH_PAGE_SIZE;
   const canNext = !ctx.search.loading && ctx.search.results.length > 0 && (hasLoadedNext || !ctx.search.exhausted);
+  const lastId = ctx.playbackContexts.search?.lastId ?? null;
 
   async function doSearch(e: React.FormEvent) {
     e.preventDefault();
@@ -109,20 +110,63 @@ export default function SearchScreen({ ctx }: { ctx: AppContext }) {
       </form>
       {ctx.search.error && <div className="error-banner">{ctx.search.error}</div>}
       {notice && <div className="success-banner" onClick={() => setNotice(null)}>{notice}</div>}
+      <p className="context-hint">Toca un resultado para reproducir la página visible desde ese punto.</p>
       <div className="search-results" onTouchStart={handleTouchStart} onTouchEnd={handleTouchEnd}>
         <div className="track-list">
           {visibleResults.map((t, i) => (
-            <div key={`${t.video_id}-${pageStart + i}`} className="track-row">
+            <div
+              key={`${t.video_id}-${pageStart + i}`}
+              className={t.video_id === lastId ? 'track-row playable last-played' : 'track-row playable'}
+              role="button"
+              tabIndex={0}
+              title="Reproducir resultados desde aquí"
+              onClick={() => void ctx.playFromContext('search', visibleResults, i)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  void ctx.playFromContext('search', visibleResults, i);
+                }
+              }}
+            >
               {t.thumbnail && <img src={t.thumbnail} alt="" className="track-thumb" />}
               <div className="track-meta">
                 <div className="track-title">{t.title}</div>
                 <div className="track-channel">{t.channel || ''}</div>
               </div>
+              {t.video_id === lastId && <span className="last-played-badge">última</span>}
               <div className="track-duration">{fmtTime(t.duration || 0)}</div>
               <div className="track-actions">
-                <button onClick={() => ctx.enqueue(t)}>Encolar</button>
-                <button title="Añadir a playlist" onClick={() => openPlaylistPicker(t)}>★</button>
-                <button onClick={() => api.createDownload({ video_id: t.video_id, title: t.title }).then(() => ctx.refreshDownloads()).catch(() => {})}>⬇</button>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void ctx.enqueue(t);
+                  }}
+                >
+                  Encolar
+                </button>
+                <button
+                  type="button"
+                  title="Añadir a playlist"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    openPlaylistPicker(t);
+                  }}
+                >
+                  ★
+                </button>
+                <button
+                  type="button"
+                  title="Descargar"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    api.createDownload({ video_id: t.video_id, title: t.title })
+                      .then(() => ctx.refreshDownloads())
+                      .catch(() => {});
+                  }}
+                >
+                  ⬇
+                </button>
               </div>
             </div>
           ))}

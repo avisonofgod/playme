@@ -19,24 +19,61 @@ export type SearchState = {
   exhausted: boolean;
 };
 
+export type PlaybackContextState = {
+  items: Track[];
+  index: number;
+  lastId: string | null;
+};
+
+export type PlaybackContextMap = Record<string, PlaybackContextState>;
+
 export type AppContext = {
   player: PlayerState;
   queue: Track[];
   downloads: Download[];
   playlists: Playlist[];
+  playbackContexts: PlaybackContextMap;
+  activePlaybackContextId: string;
   refreshPlayer: () => Promise<void>;
   refreshQueue: () => Promise<void>;
   refreshDownloads: () => Promise<void>;
   refreshPlaylists: () => Promise<void>;
   enqueue: (t: Track) => Promise<void>;
-  playNow: (t: Track) => Promise<void>;
+  removeQueueAt: (index: number) => Promise<void>;
+  clearQueue: () => Promise<void>;
+  playFromContext: (ctxId: string, items: Track[], index: number) => Promise<void>;
+  moveActive: (delta: number) => Promise<void>;
+  shuffleActive: () => Promise<void>;
   control: (action: string, payload?: Record<string, unknown>) => Promise<void>;
-  shuffleQueue: () => Promise<void>;
+  selectPlaylistContext: (id: string | null, tracks?: Track[]) => void;
   search: SearchState;
   setSearchQuery: (query: string) => void;
   performSearch: () => Promise<void>;
   goToSearchPage: (page: number) => Promise<void>;
 };
+
+function sameTrackList(a: Track[], b: Track[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i]?.video_id !== b[i]?.video_id) return false;
+  }
+  return true;
+}
+
+function clampIndex(index: number, length: number): number {
+  if (length <= 0) return -1;
+  if (index < 0) return -1;
+  return Math.min(index, length - 1);
+}
+
+function shuffledCopy(items: Track[]): Track[] {
+  const out = [...items];
+  for (let i = out.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [out[i], out[j]] = [out[j], out[i]];
+  }
+  return out;
+}
 
 export default function App() {
   const [tab, setTab] = useState<Tab>('search');
@@ -44,6 +81,9 @@ export default function App() {
   const [queue, setQueue] = useState<Track[]>([]);
   const [downloads, setDownloads] = useState<Download[]>([]);
   const [playlists, setPlaylists] = useState<Playlist[]>([]);
+  const [playbackContexts, setPlaybackContexts] = useState<PlaybackContextMap>({});
+  const [lastPlayedCtxId, setLastPlayedCtxId] = useState<string | null>(null);
+  const [selectedPlaylistId, setSelectedPlaylistId] = useState<string | null>(null);
   const [search, setSearch] = useState<SearchState>({
     query: '',
     results: [],
@@ -54,14 +94,50 @@ export default function App() {
   });
   const [error, setError] = useState<string | null>(null);
   const [shuffleOk, setShuffleOk] = useState(false);
+
   const esRef = useRef<EventSource | null>(null);
+  const contextsRef = useRef<PlaybackContextMap>({});
+  const queueRef = useRef<Track[]>([]);
+  const playerRef = useRef<PlayerState>(player);
+  const tabRef = useRef<Tab>(tab);
+  const selectedPlaylistRef = useRef<string | null>(null);
+  const lastPlayedCtxRef = useRef<string | null>(null);
+  const backendCtxRef = useRef<string>('queue');
+  const queueLoadedRef = useRef(false);
+  const queueHydratedRef = useRef(false);
+  const playbackBusyRef = useRef(false);
+
+  useEffect(() => { contextsRef.current = playbackContexts; }, [playbackContexts]);
+  useEffect(() => { queueRef.current = queue; }, [queue]);
+  useEffect(() => { playerRef.current = player; }, [player]);
+  useEffect(() => { tabRef.current = tab; }, [tab]);
+  useEffect(() => { selectedPlaylistRef.current = selectedPlaylistId; }, [selectedPlaylistId]);
+  useEffect(() => { lastPlayedCtxRef.current = lastPlayedCtxId; }, [lastPlayedCtxId]);
+
+  const setContextState = useCallback((ctxId: string, state: PlaybackContextState) => {
+    setPlaybackContexts(prev => {
+      const next = { ...prev, [ctxId]: state };
+      contextsRef.current = next;
+      return next;
+    });
+  }, []);
 
   const refreshPlayer = useCallback(async () => {
     try { setPlayer(await api.playerState()); } catch (e) { setError(String(e)); }
   }, []);
+
+  // La cola visible es un contexto virtual propio. Solo se vuelve a leer del
+  // backend cuando el backend está espejando ese contexto; si no, un PUT de una
+  // playlist o búsqueda no debe destruir la cola del usuario.
   const refreshQueue = useCallback(async () => {
-    try { setQueue(await api.queue()); } catch (e) { setError(String(e)); }
+    try {
+      const q = await api.queue();
+      queueLoadedRef.current = true;
+      queueRef.current = q;
+      setQueue(q);
+    } catch (e) { setError(String(e)); }
   }, []);
+
   const refreshDownloads = useCallback(async () => {
     try { setDownloads(await api.downloads()); } catch (e) { setError(String(e)); }
   }, []);
@@ -78,14 +154,14 @@ export default function App() {
     if (!q || search.loading) return;
     setSearch(s => ({ ...s, loading: true, error: null }));
     try {
-      const results = await api.search(q, 10);
+      const results = await api.search(q, SEARCH_PAGE_SIZE);
       setSearch(s => ({
         ...s,
         results,
         page: 0,
         loading: false,
         error: null,
-        exhausted: results.length < 10,
+        exhausted: results.length < SEARCH_PAGE_SIZE,
       }));
     } catch (e) {
       setSearch(s => ({ ...s, loading: false, error: String(e) }));
@@ -95,8 +171,8 @@ export default function App() {
   const goToSearchPage = useCallback(async (targetPage: number) => {
     const q = search.query.trim();
     if (!q || targetPage < 0 || targetPage === search.page || search.loading) return;
-    const start = targetPage * 10;
-    const needed = start + 10;
+    const start = targetPage * SEARCH_PAGE_SIZE;
+    const needed = start + SEARCH_PAGE_SIZE;
     const hasTargetRows = search.results.length > start;
 
     if (search.exhausted) {
@@ -125,56 +201,231 @@ export default function App() {
     }
   }, [search]);
 
-  const enqueue = useCallback(async (t: Track) => {
-    try { await api.enqueue(t); await refreshQueue(); } catch (e) { setError(String(e)); }
-  }, [refreshQueue]);
+  const visibleSearchResults = useMemo(() => {
+    const start = search.page * SEARCH_PAGE_SIZE;
+    return search.results.slice(start, start + SEARCH_PAGE_SIZE);
+  }, [search.results, search.page]);
+  const visibleSearchRef = useRef<Track[]>(visibleSearchResults);
+  useEffect(() => { visibleSearchRef.current = visibleSearchResults; }, [visibleSearchResults]);
 
-  // reproduce una pista inmediatamente: la encola y salta el indice a su
-  // posicion (la ultima). value se envia siempre, incluso 0, para que sea
-  // explicito y no dependa del indice guardado en redis.
-  const playNow = useCallback(async (t: Track) => {
+  // El contexto de búsqueda representa los resultados actualmente visibles.
+  // Si cambia la página o la query se reinicia su orden, conservando lastId.
+  useEffect(() => {
+    setPlaybackContexts(prev => {
+      const cur = prev.search;
+      if (!cur) {
+        if (visibleSearchResults.length === 0) return prev;
+        const next = {
+          ...prev,
+          search: { items: visibleSearchResults, index: -1, lastId: null },
+        };
+        contextsRef.current = next;
+        return next;
+      }
+      if (sameTrackList(cur.items, visibleSearchResults)) return prev;
+      const idx = cur.lastId ? visibleSearchResults.findIndex(t => t.video_id === cur.lastId) : -1;
+      const next = {
+        ...prev,
+        search: { items: visibleSearchResults, index: idx, lastId: cur.lastId },
+      };
+      contextsRef.current = next;
+      return next;
+    });
+  }, [visibleSearchResults]);
+
+  // Hidrata la cola virtual una sola vez con la posición real del player.
+  useEffect(() => {
+    if (queueHydratedRef.current || !queueLoadedRef.current) return;
+    queueHydratedRef.current = true;
+    let idx = -1;
+    if (player.queue_index !== undefined && player.queue_index >= 0 && player.queue_index < queue.length) {
+      idx = player.queue_index;
+    } else if (player.current?.video_id) {
+      idx = queue.findIndex(t => t.video_id === player.current?.video_id);
+    }
+    setContextState('queue', {
+      items: queue,
+      index: idx,
+      lastId: player.current?.video_id ?? (idx >= 0 ? queue[idx]?.video_id ?? null : null),
+    });
+  }, [player, queue, setContextState]);
+
+  // Mantiene el estado del contexto de cola alineado con la cola virtual.
+  useEffect(() => {
+    if (!queueLoadedRef.current) return;
+    setPlaybackContexts(prev => {
+      const cur = prev.queue;
+      if (cur && sameTrackList(cur.items, queue)) return prev;
+      const next = {
+        ...prev,
+        queue: {
+          items: queue,
+          index: clampIndex(cur?.index ?? -1, queue.length),
+          lastId: cur?.lastId ?? null,
+        },
+      };
+      contextsRef.current = next;
+      return next;
+    });
+  }, [queue]);
+
+  const resolveActiveContext = useCallback((): { ctxId: string; items: Track[]; state?: PlaybackContextState } => {
+    let ctxId: string | null = null;
+    if (tabRef.current === 'queue') ctxId = 'queue';
+    else if (tabRef.current === 'search') ctxId = 'search';
+    else if (tabRef.current === 'playlists' && selectedPlaylistRef.current) {
+      ctxId = `playlist:${selectedPlaylistRef.current}`;
+    }
+    if (!ctxId) ctxId = lastPlayedCtxRef.current || 'queue';
+
+    const state = contextsRef.current[ctxId];
+    let items = state?.items ?? [];
+    if (ctxId === 'queue') items = queueRef.current;
+    if (ctxId === 'search' && items.length === 0) items = visibleSearchRef.current;
+    return { ctxId, items, state };
+  }, []);
+
+  const playFromContext = useCallback(async (ctxId: string, items: Track[], index: number) => {
+    if (playbackBusyRef.current) return;
+    const clean = items.filter(t => !!t?.video_id);
+    if (index < 0 || index >= clean.length) return;
+    playbackBusyRef.current = true;
+    setError(null);
     try {
-      await api.enqueue(t);
-      const q = await api.queue();
-      await api.playerControl('play', { value: q.length - 1 });
-      await Promise.all([refreshQueue(), refreshPlayer()]);
+      const track = clean[index];
+      setContextState(ctxId, { items: clean, index, lastId: track.video_id });
+      lastPlayedCtxRef.current = ctxId;
+      setLastPlayedCtxId(ctxId);
+      backendCtxRef.current = ctxId;
+      await api.setQueue(clean, index);
+      await api.playerControl('play', { value: index });
+      if (ctxId === 'queue') {
+        queueRef.current = clean;
+        setQueue(clean);
+      }
+      await refreshPlayer();
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      playbackBusyRef.current = false;
+    }
+  }, [refreshPlayer, setContextState]);
+
+  const moveActive = useCallback(async (delta: number) => {
+    const { ctxId, items, state } = resolveActiveContext();
+    if (items.length === 0) return;
+    let base = state?.index ?? -1;
+    if (state?.lastId) {
+      const byLastId = items.findIndex(t => t.video_id === state.lastId);
+      if (byLastId >= 0 && (base < 0 || items[base]?.video_id !== state.lastId)) base = byLastId;
+    }
+    if (base < 0 || base >= items.length) {
+      base = delta > 0 ? -1 : 0;
+    }
+    const target = base < 0
+      ? 0
+      : (base + delta + items.length) % items.length;
+    await playFromContext(ctxId, items, target);
+  }, [playFromContext, resolveActiveContext]);
+
+  // Baraja el contexto activo. Si es el que está en el backend, se persiste el
+  // orden sin reiniciar mpv; si es otro contexto, queda preparado para next/tap.
+  const shuffleActive = useCallback(async () => {
+    const { ctxId, items, state } = resolveActiveContext();
+    if (items.length < 2) return;
+    try {
+      let oldIndex = state?.index ?? -1;
+      if (state?.lastId) {
+        const byLastId = items.findIndex(t => t.video_id === state.lastId);
+        if (byLastId >= 0) oldIndex = byLastId;
+      }
+      const hasCurrent = oldIndex >= 0 && oldIndex < items.length;
+      const currentId = hasCurrent ? items[oldIndex].video_id : null;
+      const shuffled = shuffledCopy(items);
+      const newIndex = currentId ? shuffled.findIndex(t => t.video_id === currentId) : -1;
+      const nextState: PlaybackContextState = {
+        items: shuffled,
+        index: clampIndex(newIndex, shuffled.length),
+        lastId: currentId ?? state?.lastId ?? null,
+      };
+      setContextState(ctxId, nextState);
+      if (ctxId === 'queue') {
+        queueRef.current = shuffled;
+        setQueue(shuffled);
+      }
+      if (backendCtxRef.current === ctxId) {
+        await api.setQueue(shuffled, Math.max(0, nextState.index));
+        await refreshPlayer();
+      }
+      setShuffleOk(true);
+      window.setTimeout(() => setShuffleOk(false), 1500);
     } catch (e) { setError(String(e)); }
-  }, [refreshQueue, refreshPlayer]);
+  }, [refreshPlayer, resolveActiveContext, setContextState]);
+
+  // Encolar solo muta la cola virtual. No reproduce, no cambia lastPlayedCtx y
+  // no toca el backend si éste está reproduciendo otro contexto.
+  const enqueue = useCallback(async (t: Track) => {
+    try {
+      const nextItems = [...queueRef.current, t];
+      queueRef.current = nextItems;
+      setQueue(nextItems);
+      const cur = contextsRef.current.queue;
+      setContextState('queue', {
+        items: nextItems,
+        index: clampIndex(cur?.index ?? -1, nextItems.length),
+        lastId: cur?.lastId ?? null,
+      });
+      if (backendCtxRef.current === 'queue') await api.enqueue(t);
+    } catch (e) { setError(String(e)); }
+  }, [setContextState]);
+
+  const removeQueueAt = useCallback(async (index: number) => {
+    const old = queueRef.current;
+    if (index < 0 || index >= old.length) return;
+    try {
+      const nextItems = old.filter((_, i) => i !== index);
+      queueRef.current = nextItems;
+      setQueue(nextItems);
+      const cur = contextsRef.current.queue;
+      let idx = cur?.index ?? -1;
+      if (idx === index) idx = index >= nextItems.length ? nextItems.length - 1 : index;
+      else if (index < idx) idx -= 1;
+      setContextState('queue', {
+        items: nextItems,
+        index: clampIndex(idx, nextItems.length),
+        lastId: cur?.lastId ?? null,
+      });
+      if (backendCtxRef.current === 'queue') await api.removeFromQueue(index);
+    } catch (e) { setError(String(e)); }
+  }, [setContextState]);
+
+  const clearQueue = useCallback(async () => {
+    try {
+      queueRef.current = [];
+      setQueue([]);
+      setContextState('queue', { items: [], index: -1, lastId: null });
+      if (backendCtxRef.current === 'queue') await api.setQueue([], 0);
+    } catch (e) { setError(String(e)); }
+  }, [setContextState]);
 
   const control = useCallback(async (action: string, payload?: Record<string, unknown>) => {
     try { await api.playerControl(action, payload); await refreshPlayer(); } catch (e) { setError(String(e)); }
   }, [refreshPlayer]);
 
-  // Barajado puntual de la cola. El backend no tiene modo shuffle persistente;
-  // aqui se permutan los items y current_index apunta a la misma pista que
-  // estaba sonando para que mpv continue sin reiniciarse.
-  const shuffleQueue = useCallback(async () => {
-    if (queue.length < 2) return;
-    try {
-      const backendIndex = player.queue_index;
-      const currentFallback = player.current?.video_id
-        ? queue.findIndex(t => t.video_id === player.current?.video_id)
-        : -1;
-      const oldIndex = backendIndex !== undefined && backendIndex >= 0 && backendIndex < queue.length
-        ? backendIndex
-        : (currentFallback >= 0 ? currentFallback : 0);
-      const current = queue[oldIndex];
-      const shuffled = [...queue];
-      for (let i = shuffled.length - 1; i > 0; i--) {
-        const j = Math.floor(Math.random() * (i + 1));
-        [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
-      }
-      let newIndex = shuffled.indexOf(current);
-      if (newIndex < 0 && player.current?.video_id) {
-        newIndex = shuffled.findIndex(t => t.video_id === player.current?.video_id);
-      }
-      if (newIndex < 0) newIndex = 0;
-      await api.setQueue(shuffled, newIndex);
-      await Promise.all([refreshQueue(), refreshPlayer()]);
-      setShuffleOk(true);
-      window.setTimeout(() => setShuffleOk(false), 1500);
-    } catch (e) { setError(String(e)); }
-  }, [queue, player, refreshQueue, refreshPlayer]);
+  const selectPlaylistContext = useCallback((id: string | null, tracks?: Track[]) => {
+    selectedPlaylistRef.current = id;
+    setSelectedPlaylistId(id);
+    if (!id || !tracks) return;
+    const ctxId = `playlist:${id}`;
+    const cur = contextsRef.current[ctxId];
+    if (cur && sameTrackList(cur.items, tracks)) return;
+    const idx = cur?.lastId ? tracks.findIndex(t => t.video_id === cur.lastId) : -1;
+    setContextState(ctxId, {
+      items: tracks,
+      index: idx,
+      lastId: cur?.lastId ?? null,
+    });
+  }, [setContextState]);
 
   useEffect(() => {
     refreshPlayer();
@@ -189,14 +440,15 @@ export default function App() {
     const id = window.setInterval(() => { refreshPlayer(); }, 1000);
     return () => window.clearInterval(id);
   }, [refreshPlayer]);
+
   useEffect(() => {
     const es = openEvents();
     esRef.current = es;
     const onAny = () => {
       refreshPlayer();
-      refreshQueue();
       refreshDownloads();
       refreshPlaylists();
+      if (backendCtxRef.current === 'queue') refreshQueue();
     };
     es.addEventListener('download', onAny);
     es.addEventListener('downloads', onAny);
@@ -213,12 +465,32 @@ export default function App() {
     };
   }, [refreshPlayer, refreshQueue, refreshDownloads, refreshPlaylists]);
 
+  const screenContextId = tab === 'queue'
+    ? 'queue'
+    : tab === 'search'
+      ? 'search'
+      : tab === 'playlists' && selectedPlaylistId
+        ? `playlist:${selectedPlaylistId}`
+        : null;
+  const activePlaybackContextId = screenContextId ?? lastPlayedCtxId ?? 'queue';
+  const activeItems = activePlaybackContextId === 'queue'
+    ? queue
+    : playbackContexts[activePlaybackContextId]?.items
+      ?? (activePlaybackContextId === 'search' ? visibleSearchResults : []);
+
   const ctx = useMemo<AppContext>(() => ({
     player, queue, downloads, playlists,
+    playbackContexts, activePlaybackContextId,
     refreshPlayer, refreshQueue, refreshDownloads, refreshPlaylists,
-    enqueue, playNow, control, shuffleQueue,
+    enqueue, removeQueueAt, clearQueue, playFromContext, moveActive, shuffleActive, control,
+    selectPlaylistContext,
     search, setSearchQuery, performSearch, goToSearchPage
-  }), [player, queue, downloads, playlists, refreshPlayer, refreshQueue, refreshDownloads, refreshPlaylists, enqueue, playNow, control, shuffleQueue, search, setSearchQuery, performSearch, goToSearchPage]);
+  }), [
+    player, queue, downloads, playlists, playbackContexts, activePlaybackContextId,
+    refreshPlayer, refreshQueue, refreshDownloads, refreshPlaylists,
+    enqueue, removeQueueAt, clearQueue, playFromContext, moveActive, shuffleActive, control,
+    selectPlaylistContext, search, setSearchQuery, performSearch, goToSearchPage
+  ]);
 
   const tabs: { id: Tab; label: string }[] = [
     { id: 'search', label: 'Búsqueda' },
@@ -261,10 +533,15 @@ export default function App() {
           </div>
         </div>
         <div className="player-controls">
-          <button className={shuffleOk ? 'shuffle-btn active' : 'shuffle-btn'} title="Barajar cola" onClick={shuffleQueue} disabled={queue.length < 2}>🔀</button>
-          <button onClick={() => control('prev')}>⏮</button>
+          <button
+            className={shuffleOk ? 'shuffle-btn active' : 'shuffle-btn'}
+            title={`Barajar contexto activo (${activePlaybackContextId})`}
+            onClick={shuffleActive}
+            disabled={activeItems.length < 2}
+          >🔀</button>
+          <button title="Anterior en el contexto activo" onClick={() => void moveActive(-1)} disabled={activeItems.length === 0}>⏮</button>
           <button onClick={() => control(player.playing ? 'pause' : 'play')}>{player.playing ? '⏸' : '▶'}</button>
-          <button onClick={() => control('next')}>⏭</button>
+          <button title="Siguiente en el contexto activo" onClick={() => void moveActive(1)} disabled={activeItems.length === 0}>⏭</button>
         </div>
         <div className="player-progress">
           <span>{fmtTime(player.position || 0)}</span>

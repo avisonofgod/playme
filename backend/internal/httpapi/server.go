@@ -626,13 +626,22 @@ func (s *Server) handlePlayerControl(w http.ResponseWriter, r *http.Request) {
 	if body.Value != nil {
 		valor = *body.Value
 	}
+	if body.Action == "play" && body.Value != nil && valor >= 0 {
+		// play con índice explícito significa "reproduce esta pista de la cola",
+		// no solo reanudar mpv: sin esta distinción no se podía cambiar de
+		// contexto mientras ya sonaba otra pista.
+		idx := int(valor)
+		s.wm.SetIndex(idx)
+		if err := s.wm.PlayIndex(r.Context(), idx); err != nil {
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		s.wm.PublishPlayer(r.Context(), map[string]interface{}{"action": body.Action, "value": valor})
+		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+		return
+	}
 	if body.Action == "play" {
-		if body.Value != nil && valor >= 0 {
-			// value presente = indice explicito de la cola (incluido 0; antes un
-			// 0 se confundia con "sin valor" y no se podia reproducir la primera
-			// pista de forma explicita)
-			s.wm.SetIndex(int(valor))
-		} else if raw, err := s.rdb.Get(r.Context(), redisx.KeyQueueIndex).Result(); err == nil && raw != "" {
+		if raw, err := s.rdb.Get(r.Context(), redisx.KeyQueueIndex).Result(); err == nil && raw != "" {
 			if idx, err := strconv.Atoi(raw); err == nil {
 				valor = float64(idx)
 				s.wm.SetIndex(idx)
