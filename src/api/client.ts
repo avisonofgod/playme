@@ -42,7 +42,6 @@ export type Settings = Record<string, unknown>;
 
 export type HistoryEntry = Track & { played_at?: string };
 
-export type FavoriteEntry = Track & { added_at?: string };
 
 const BASE = '/api/v1';
 
@@ -50,7 +49,7 @@ function unwrap<T = unknown>(d: unknown): T[] {
   if (Array.isArray(d)) return d as T[];
   if (d && typeof d === 'object') {
     const o = d as Record<string, unknown>;
-    const keys = ['results', 'items', 'downloads', 'playlists', 'favorites', 'history', 'queue', 'tracks', 'data'];
+    const keys = ['results', 'items', 'downloads', 'playlists', 'history', 'queue', 'tracks', 'data'];
     for (const k of keys) {
       if (Array.isArray(o[k])) return o[k] as T[];
     }
@@ -119,20 +118,6 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ action, ...(payload || {}) })
     });
-  },
-  library: async (type: string): Promise<Track[]> => {
-    const d = await request(`/library?type=${encodeURIComponent(type)}`);
-    return unwrap<Track>(d);
-  },
-  favorites: async (): Promise<FavoriteEntry[]> => {
-    const d = await request('/favorites');
-    return unwrap<FavoriteEntry>(d);
-  },
-  addFavorite: async (track: Track): Promise<void> => {
-    await request('/favorites', { method: 'POST', body: JSON.stringify(track) });
-  },
-  removeFavorite: async (videoId: string): Promise<void> => {
-    await request(`/favorites/${encodeURIComponent(videoId)}`, { method: 'DELETE' });
   },
   history: async (): Promise<HistoryEntry[]> => {
     const d = await request('/history');
