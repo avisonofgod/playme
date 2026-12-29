@@ -102,6 +102,16 @@ export default function PlaylistsScreen({ ctx }: { ctx: AppContext }) {
                     <div className="track-actions">
                       <button
                         type="button"
+                        title="Encolar sin reproducir"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void ctx.enqueue(t);
+                        }}
+                      >
+                        Encolar
+                      </button>
+                      <button
+                        type="button"
                         title="Quitar de la playlist"
                         onClick={(e) => {
                           e.stopPropagation();
