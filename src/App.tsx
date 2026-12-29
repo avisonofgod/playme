@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { api, openEvents, type Download, type PlayerState, type Playlist, type Track } from './api/client';
+import { api, openEvents, type Download, type PlayerState, type Playlist, type Settings, type Track } from './api/client';
 import SearchScreen from './screens/SearchScreen';
 import QueueScreen from './screens/QueueScreen';
 import PlaylistsScreen from './screens/PlaylistsScreen';
@@ -32,12 +32,15 @@ export type AppContext = {
   queue: Track[];
   downloads: Download[];
   playlists: Playlist[];
+  settings: Settings;
+  compactMode: boolean;
   playbackContexts: PlaybackContextMap;
   activePlaybackContextId: string;
   refreshPlayer: () => Promise<void>;
   refreshQueue: () => Promise<void>;
   refreshDownloads: () => Promise<void>;
   refreshPlaylists: () => Promise<void>;
+  updateSettings: (patch: Settings) => Promise<Settings>;
   enqueue: (t: Track) => Promise<void>;
   removeQueueAt: (index: number) => Promise<void>;
   clearQueue: () => Promise<void>;
@@ -81,6 +84,7 @@ export default function App() {
   const [queue, setQueue] = useState<Track[]>([]);
   const [downloads, setDownloads] = useState<Download[]>([]);
   const [playlists, setPlaylists] = useState<Playlist[]>([]);
+  const [settings, setSettings] = useState<Settings>({});
   const [playbackContexts, setPlaybackContexts] = useState<PlaybackContextMap>({});
   const [lastPlayedCtxId, setLastPlayedCtxId] = useState<string | null>(null);
   const [selectedPlaylistId, setSelectedPlaylistId] = useState<string | null>(null);
@@ -144,6 +148,18 @@ export default function App() {
   const refreshPlaylists = useCallback(async () => {
     try { setPlaylists(await api.playlists()); } catch (e) { setError(String(e)); }
   }, []);
+
+  const refreshSettings = useCallback(async () => {
+    try { setSettings(await api.settings()); } catch (e) { setError(String(e)); }
+  }, []);
+
+  const updateSettings = useCallback(async (patch: Settings) => {
+    const updated = await api.updateSettings(patch);
+    setSettings(updated);
+    return updated;
+  }, []);
+
+  const compactMode = settings.compact_mode === true || settings.compact_mode === 'true';
 
   const setSearchQuery = useCallback((query: string) => {
     setSearch(s => ({ ...s, query }));
@@ -432,7 +448,8 @@ export default function App() {
     refreshQueue();
     refreshDownloads();
     refreshPlaylists();
-  }, [refreshPlayer, refreshQueue, refreshDownloads, refreshPlaylists]);
+    refreshSettings();
+  }, [refreshPlayer, refreshQueue, refreshDownloads, refreshPlaylists, refreshSettings]);
 
   // progreso en vivo: el daemon no publica position por SSE, asi que la barra
   // y el tiempo se refrescan con un poll ligero mientras hay algo sonando.
@@ -457,13 +474,14 @@ export default function App() {
     es.addEventListener('playlist', onAny);
     es.addEventListener('playlists', onAny);
     es.addEventListener('state', onAny);
+    es.addEventListener('settings', () => { void refreshSettings(); });
     es.onmessage = onAny;
     es.onerror = () => { /* EventSource auto-reconnects */ };
     return () => {
       es.close();
       esRef.current = null;
     };
-  }, [refreshPlayer, refreshQueue, refreshDownloads, refreshPlaylists]);
+  }, [refreshPlayer, refreshQueue, refreshDownloads, refreshPlaylists, refreshSettings]);
 
   const screenContextId = tab === 'queue'
     ? 'queue'
@@ -479,15 +497,15 @@ export default function App() {
       ?? (activePlaybackContextId === 'search' ? visibleSearchResults : []);
 
   const ctx = useMemo<AppContext>(() => ({
-    player, queue, downloads, playlists,
+    player, queue, downloads, playlists, settings, compactMode,
     playbackContexts, activePlaybackContextId,
-    refreshPlayer, refreshQueue, refreshDownloads, refreshPlaylists,
+    refreshPlayer, refreshQueue, refreshDownloads, refreshPlaylists, updateSettings,
     enqueue, removeQueueAt, clearQueue, playFromContext, moveActive, shuffleActive, control,
     selectPlaylistContext,
     search, setSearchQuery, performSearch, goToSearchPage
   }), [
-    player, queue, downloads, playlists, playbackContexts, activePlaybackContextId,
-    refreshPlayer, refreshQueue, refreshDownloads, refreshPlaylists,
+    player, queue, downloads, playlists, settings, compactMode, playbackContexts, activePlaybackContextId,
+    refreshPlayer, refreshQueue, refreshDownloads, refreshPlaylists, updateSettings,
     enqueue, removeQueueAt, clearQueue, playFromContext, moveActive, shuffleActive, control,
     selectPlaylistContext, search, setSearchQuery, performSearch, goToSearchPage
   ]);
@@ -501,7 +519,7 @@ export default function App() {
   ];
 
   return (
-    <div className="app">
+    <div className={compactMode ? 'app compact-mode' : 'app'}>
       <aside className="sidebar">
         <div className="brand">Playme</div>
         <nav>
