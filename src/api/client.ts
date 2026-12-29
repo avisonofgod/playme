@@ -85,8 +85,11 @@ export const api = {
     const d = await request('/queue');
     return unwrap<Track>(d);
   },
-  setQueue: async (tracks: Track[]): Promise<void> => {
-    await request('/queue', { method: 'PUT', body: JSON.stringify({ queue: tracks }) });
+  setQueue: async (tracks: Track[], currentIndex = 0): Promise<void> => {
+    await request('/queue', {
+      method: 'PUT',
+      body: JSON.stringify({ items: tracks, current_index: currentIndex })
+    });
   },
   enqueue: async (track: Track): Promise<void> => {
     await request('/queue/enqueue', { method: 'POST', body: JSON.stringify(track) });
@@ -100,6 +103,7 @@ export const api = {
     const d = (await request<Record<string, unknown>>('/player/state')) || {};
     const status = String(d.status || 'stopped');
     const cur = (d.current ?? d.current_track ?? null) as Track | null;
+    const rawIndex = d.queue_index ?? d.current_index;
     return {
       playing: status === 'playing' || status === 'loading',
       status,
@@ -107,6 +111,7 @@ export const api = {
       position: Number(d.position ?? 0),
       duration: Number(d.duration ?? (cur && cur.duration) ?? 0),
       volume: Number(d.volume ?? 100),
+      queue_index: rawIndex === undefined || rawIndex === null ? undefined : Number(rawIndex),
     };
   },
   playerControl: async (action: string, payload?: Record<string, unknown>): Promise<void> => {

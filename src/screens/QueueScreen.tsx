@@ -7,7 +7,7 @@ export default function QueueScreen({ ctx }: { ctx: AppContext }) {
     try { await api.removeFromQueue(index); await ctx.refreshQueue(); } catch { /* ignore */ }
   }
   async function clear() {
-    try { await api.setQueue([]); await ctx.refreshQueue(); } catch { /* ignore */ }
+    try { await api.setQueue([], 0); await ctx.refreshQueue(); } catch { /* ignore */ }
   }
   return (
     <section className="screen">
@@ -23,6 +23,7 @@ export default function QueueScreen({ ctx }: { ctx: AppContext }) {
               <div className="np-title">{ctx.player.current.title}</div>
               <div className="np-channel">{ctx.player.current.channel}</div>
               <div className="np-controls">
+                <button title="Barajar cola" onClick={ctx.shuffleQueue} disabled={ctx.queue.length < 2}>🔀</button>
                 <button onClick={() => ctx.control('prev')}>⏮</button>
                 <button onClick={() => ctx.control(ctx.player.playing ? 'pause' : 'play')}>{ctx.player.playing ? '⏸' : '▶'}</button>
                 <button onClick={() => ctx.control('next')}>⏭</button>
@@ -35,7 +36,7 @@ export default function QueueScreen({ ctx }: { ctx: AppContext }) {
       <h2>Cola ({ctx.queue.length})</h2>
       <div className="track-list">
         {ctx.queue.map((t, i) => (
-          <div key={`${t.video_id}-${i}`} className="track-row">
+          <div key={`${t.video_id}-${i}`} className={i === ctx.player.queue_index ? 'track-row current-queue-row' : 'track-row'}>
             <div className="track-index">{i + 1}</div>
             {t.thumbnail && <img src={t.thumbnail} alt="" className="track-thumb" />}
             <div className="track-meta">

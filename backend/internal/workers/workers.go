@@ -470,6 +470,14 @@ func (m *Manager) SetIndex(i int) {
 	m.mu.Unlock()
 }
 
+// Index expone el indice actual de cola para que la API pueda devolverlo y
+// los clientes conserven la pista activa al reordenar o barajar.
+func (m *Manager) Index() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.index
+}
+
 func (m *Manager) Control(ctx context.Context, action string, value float64) error {
 	// mpv perezoso: si no esta vivo (arranque fallido, stop previo, crash) se
 	// levanta otra vez antes de atender la orden

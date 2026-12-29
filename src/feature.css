@@ -1,0 +1,132 @@
+.screen-header button {
+  background: #232733;
+  color: #e6e8ee;
+  border: none;
+  padding: 8px 14px;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 13px;
+}
+.screen-header button:hover:not(:disabled) { background: #2f3444; }
+.screen-header button:disabled,
+.np-controls button:disabled,
+.player-controls button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.player-controls .shuffle-btn.active,
+.np-controls button:hover:not(:disabled) {
+  background: #ff5c8a;
+  color: #fff;
+}
+
+.current-queue-row {
+  outline: 1px solid #ff5c8a;
+  background: #1c1924;
+}
+
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+  background: rgba(0, 0, 0, 0.62);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+}
+.modal {
+  width: min(440px, 100%);
+  max-height: min(620px, 90vh);
+  overflow-y: auto;
+  background: #151821;
+  border: 1px solid #2a2f3d;
+  border-radius: 10px;
+  padding: 18px;
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.45);
+}
+.modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+.modal-header h2 {
+  margin: 0;
+  font-size: 17px;
+  color: #e6e8ee;
+}
+.modal-close {
+  background: transparent;
+  color: #8b90a0;
+  border: none;
+  cursor: pointer;
+  font-size: 16px;
+}
+.modal-track {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 10px 12px;
+  background: #1a1e29;
+  border-radius: 6px;
+  margin-bottom: 12px;
+  font-size: 13px;
+}
+.modal-track span { color: #8b90a0; font-size: 12px; }
+.playlist-picker-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 14px;
+}
+.playlist-picker-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  background: #1a1e29;
+  color: #e6e8ee;
+  border: 1px solid transparent;
+  padding: 10px 12px;
+  border-radius: 6px;
+  cursor: pointer;
+  text-align: left;
+}
+.playlist-picker-item:hover:not(:disabled) {
+  background: #232733;
+  border-color: #ff5c8a;
+}
+.playlist-picker-item small { color: #8b90a0; }
+.inline-create {
+  display: flex;
+  gap: 8px;
+  border-top: 1px solid #232733;
+  padding-top: 14px;
+}
+.inline-create input {
+  flex: 1;
+  background: #1a1e29;
+  border: 1px solid #2a2f3d;
+  color: #e6e8ee;
+  padding: 9px 11px;
+  border-radius: 6px;
+  font-size: 13px;
+}
+.inline-create button {
+  background: #ff5c8a;
+  color: #fff;
+  border: none;
+  padding: 9px 13px;
+  border-radius: 6px;
+  cursor: pointer;
+  font-weight: 600;
+}
+.inline-create button:disabled,
+.playlist-picker-item:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}

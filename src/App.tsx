@@ -2,12 +2,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, openEvents, type Download, type PlayerState, type Playlist, type Track } from './api/client';
 import SearchScreen from './screens/SearchScreen';
 import QueueScreen from './screens/QueueScreen';
-import LibraryScreen from './screens/LibraryScreen';
 import PlaylistsScreen from './screens/PlaylistsScreen';
 import DownloadsScreen from './screens/DownloadsScreen';
 import SettingsScreen from './screens/SettingsScreen';
 
-export type Tab = 'search' | 'queue' | 'library' | 'playlists' | 'downloads' | 'settings';
+export type Tab = 'search' | 'queue' | 'playlists' | 'downloads' | 'settings';
 
 export type AppContext = {
   player: PlayerState;
@@ -21,6 +20,7 @@ export type AppContext = {
   enqueue: (t: Track) => Promise<void>;
   playNow: (t: Track) => Promise<void>;
   control: (action: string, payload?: Record<string, unknown>) => Promise<void>;
+  shuffleQueue: () => Promise<void>;
 };
 
 export default function App() {
@@ -30,6 +30,7 @@ export default function App() {
   const [downloads, setDownloads] = useState<Download[]>([]);
   const [playlists, setPlaylists] = useState<Playlist[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const [shuffleOk, setShuffleOk] = useState(false);
   const esRef = useRef<EventSource | null>(null);
 
   const refreshPlayer = useCallback(async () => {
@@ -64,6 +65,37 @@ export default function App() {
   const control = useCallback(async (action: string, payload?: Record<string, unknown>) => {
     try { await api.playerControl(action, payload); await refreshPlayer(); } catch (e) { setError(String(e)); }
   }, [refreshPlayer]);
+
+  // Barajado puntual de la cola. El backend no tiene modo shuffle persistente;
+  // aqui se permutan los items y current_index apunta a la misma pista que
+  // estaba sonando para que mpv continue sin reiniciarse.
+  const shuffleQueue = useCallback(async () => {
+    if (queue.length < 2) return;
+    try {
+      const backendIndex = player.queue_index;
+      const currentFallback = player.current?.video_id
+        ? queue.findIndex(t => t.video_id === player.current?.video_id)
+        : -1;
+      const oldIndex = backendIndex !== undefined && backendIndex >= 0 && backendIndex < queue.length
+        ? backendIndex
+        : (currentFallback >= 0 ? currentFallback : 0);
+      const current = queue[oldIndex];
+      const shuffled = [...queue];
+      for (let i = shuffled.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+      }
+      let newIndex = shuffled.indexOf(current);
+      if (newIndex < 0 && player.current?.video_id) {
+        newIndex = shuffled.findIndex(t => t.video_id === player.current?.video_id);
+      }
+      if (newIndex < 0) newIndex = 0;
+      await api.setQueue(shuffled, newIndex);
+      await Promise.all([refreshQueue(), refreshPlayer()]);
+      setShuffleOk(true);
+      window.setTimeout(() => setShuffleOk(false), 1500);
+    } catch (e) { setError(String(e)); }
+  }, [queue, player, refreshQueue, refreshPlayer]);
 
   useEffect(() => {
     refreshPlayer();
@@ -105,13 +137,12 @@ export default function App() {
   const ctx = useMemo<AppContext>(() => ({
     player, queue, downloads, playlists,
     refreshPlayer, refreshQueue, refreshDownloads, refreshPlaylists,
-    enqueue, playNow, control
-  }), [player, queue, downloads, playlists, refreshPlayer, refreshQueue, refreshDownloads, refreshPlaylists, enqueue, playNow, control]);
+    enqueue, playNow, control, shuffleQueue
+  }), [player, queue, downloads, playlists, refreshPlayer, refreshQueue, refreshDownloads, refreshPlaylists, enqueue, playNow, control, shuffleQueue]);
 
   const tabs: { id: Tab; label: string }[] = [
     { id: 'search', label: 'Búsqueda' },
     { id: 'queue', label: 'Cola' },
-    { id: 'library', label: 'Biblioteca' },
     { id: 'playlists', label: 'Playlists' },
     { id: 'downloads', label: 'Descargas' },
     { id: 'settings', label: 'Ajustes' }
@@ -137,7 +168,6 @@ export default function App() {
         {error && <div className="error-banner" onClick={() => setError(null)}>{error}</div>}
         {tab === 'search' && <SearchScreen ctx={ctx} />}
         {tab === 'queue' && <QueueScreen ctx={ctx} />}
-        {tab === 'library' && <LibraryScreen ctx={ctx} />}
         {tab === 'playlists' && <PlaylistsScreen ctx={ctx} />}
         {tab === 'downloads' && <DownloadsScreen ctx={ctx} />}
         {tab === 'settings' && <SettingsScreen ctx={ctx} />}
@@ -151,6 +181,7 @@ export default function App() {
           </div>
         </div>
         <div className="player-controls">
+          <button className={shuffleOk ? 'shuffle-btn active' : 'shuffle-btn'} title="Barajar cola" onClick={shuffleQueue} disabled={queue.length < 2}>🔀</button>
           <button onClick={() => control('prev')}>⏮</button>
           <button onClick={() => control(player.playing ? 'pause' : 'play')}>{player.playing ? '⏸' : '▶'}</button>
           <button onClick={() => control('next')}>⏭</button>
