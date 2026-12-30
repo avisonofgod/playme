@@ -15,6 +15,7 @@ const (
 	ConsumerGroup   = "playme-workers"
 
 	KeyQueue     = "iavi:playme:queue"
+	KeyShuffle   = "iavi:playme:shuffle"
 	KeySettings  = "iavi:playme:settings"
 	KeyCatalog   = "iavi:playme:catalog"
 	KeyDownloads = "iavi:playme:downloads"

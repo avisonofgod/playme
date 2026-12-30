@@ -5,10 +5,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math/rand"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -26,13 +28,18 @@ type Manager struct {
 	player  *mpv.Player
 	cancel  context.CancelFunc
 	wg      sync.WaitGroup
-	mu      sync.Mutex
-	stopped bool
-	index   int
+	mu        sync.Mutex
+	stopped   bool
+	index     int
+	shuffle   bool
+	advanceMu sync.Mutex
 }
 
 func NewManager(rdb *redis.Client, cfg config.Config, player *mpv.Player) *Manager {
-	return &Manager{rdb: rdb, cfg: cfg, player: player}
+	m := &Manager{rdb: rdb, cfg: cfg, player: player}
+	// reproduccion continua: mpv avisa cuando una pista llega a su fin
+	player.SetEndHandler(m.autoAdvance)
+	return m
 }
 
 // downloadDir resuelve el directorio configurado en /api/v1/settings en cada
@@ -57,6 +64,11 @@ func (m *Manager) Start(ctx context.Context) {
 	cctx, cancel := context.WithCancel(ctx)
 	m.cancel = cancel
 	_ = m.rdb.XGroupCreateMkStream(cctx, redisx.StreamDownloads, redisx.ConsumerGroup, "0").Err()
+	if raw, err := m.rdb.Get(cctx, redisx.KeyShuffle).Result(); err == nil {
+		m.mu.Lock()
+		m.shuffle = raw == "1" || raw == "true"
+		m.mu.Unlock()
+	}
 	m.wg.Add(1)
 	go m.loop(cctx)
 }
@@ -497,7 +509,78 @@ func (m *Manager) Index() int {
 	return m.index
 }
 
+// Shuffle indica si el modo aleatorio esta activo.
+func (m *Manager) Shuffle() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.shuffle
+}
+
+// autoAdvance engancha el fin natural de una pista con la cola: en modo
+// aleatorio salta a otra pista cualquiera (nunca para por fin de lista) y en
+// secuencial avanza a la siguiente, parando al final de la lista.
+func (m *Manager) autoAdvance() {
+	if !m.advanceMu.TryLock() {
+		return
+	}
+	defer m.advanceMu.Unlock()
+	// si ya suena o se esta cargando otra pista, el eof quedo superado por una
+	// accion del usuario (next/play/...) y no hay que avanzar dos veces
+	if st := m.player.Snapshot(); st.Status == "playing" || st.Status == "loading" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	items := m.colaItems(ctx)
+	if len(items) == 0 {
+		return
+	}
+	m.mu.Lock()
+	idx := m.index
+	shuffle := m.shuffle
+	m.mu.Unlock()
+	next := -1
+	if shuffle {
+		if len(items) == 1 {
+			next = 0
+		} else if idx >= 0 && idx < len(items) {
+			// cualquier pista menos la que acaba de sonar
+			next = rand.Intn(len(items) - 1)
+			if next >= idx {
+				next++
+			}
+		} else {
+			next = rand.Intn(len(items))
+		}
+	} else if idx+1 < len(items) {
+		next = idx + 1
+	}
+	if next < 0 {
+		// ultima de la lista en modo secuencial: parar (mpv ya quedo idle)
+		return
+	}
+	if err := m.PlayIndex(ctx, next); err != nil {
+		return
+	}
+	// persistir el indice para que el frontend y un reinicio vean la realidad
+	_ = m.rdb.Set(ctx, redisx.KeyQueueIndex, strconv.Itoa(next), 0).Err()
+	m.PublishEvent(ctx, "queue", map[string]interface{}{"current_index": next})
+}
+
 func (m *Manager) Control(ctx context.Context, action string, value float64) error {
+	// shuffle es un modo del gestor, no una orden a mpv: no debe arrancarlo
+	if strings.EqualFold(action, "shuffle") {
+		on := value >= 0.5
+		m.mu.Lock()
+		m.shuffle = on
+		m.mu.Unlock()
+		val := "0"
+		if on {
+			val = "1"
+		}
+		_ = m.rdb.Set(ctx, redisx.KeyShuffle, val, 0).Err()
+		return nil
+	}
 	// mpv perezoso: si no esta vivo (arranque fallido, stop previo, crash) se
 	// levanta otra vez antes de atender la orden
 	if !m.player.Available() {

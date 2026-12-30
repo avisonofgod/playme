@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -31,12 +32,39 @@ type Player struct {
 	conn      net.Conn
 	state     State
 	available bool
+	onEndFile func()
+}
+
+// CleanStaleSockets elimina los sockets mpv-*.sock del directorio de estado
+// cuyo pid (codificado en el nombre) ya no existe: restos de daemons que
+// murieron sin pasar por Shutdown. EPERM significa que el proceso existe pero
+// es de otro usuario, asi que ese socket se conserva.
+func CleanStaleSockets(stateDir string) {
+	matches, err := filepath.Glob(filepath.Join(stateDir, "mpv-*.sock"))
+	if err != nil {
+		return
+	}
+	self := os.Getpid()
+	for _, f := range matches {
+		base := filepath.Base(f)
+		var pid int
+		if _, err := fmt.Sscanf(base, "mpv-%d.sock", &pid); err != nil || pid <= 0 {
+			continue
+		}
+		if pid == self {
+			continue
+		}
+		if err := syscall.Kill(pid, 0); errors.Is(err, syscall.ESRCH) {
+			_ = os.Remove(f)
+		}
+	}
 }
 
 func New(stateDir string) *Player {
 	if stateDir == "" {
 		stateDir = "/tmp"
 	}
+	CleanStaleSockets(stateDir)
 	return &Player{
 		stateDir: stateDir,
 		// socket por proceso: un mpv huerfano de un daemon anterior no choca
@@ -49,6 +77,14 @@ func (p *Player) Available() bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.available
+}
+
+// SetEndHandler registra el callback que se invoca cuando una pista termina
+// de forma natural (end-file eof): es el gancho de la reproduccion continua.
+func (p *Player) SetEndHandler(fn func()) {
+	p.mu.Lock()
+	p.onEndFile = fn
+	p.mu.Unlock()
 }
 
 func (p *Player) Start(ctx context.Context) error {
@@ -157,6 +193,12 @@ func (p *Player) handleEvent(msg map[string]interface{}) {
 			p.state.Playing = false
 			p.state.Status = "stopped"
 			p.state.Position = 0
+			if (razon == "" || razon == "eof") && p.onEndFile != nil {
+				cb := p.onEndFile
+				// en goroutine propia: el callback acaba cargando otra pista y
+				// necesita el mutex que handleEvent tiene tomado aqui
+				go cb()
+			}
 		}
 	case "property-change":
 		name, _ := msg["name"].(string)
@@ -335,6 +377,9 @@ func (p *Player) SetVolume(v float64) error {
 // Shutdown termina el proceso mpv (Stop solo detiene la reproduccion): sin
 // esto cada reinicio del daemon dejaba un mpv huerfano corriendo.
 func (p *Player) Shutdown() {
+	// el socket es nuestro: se borra siempre al apagar limpiamente, aunque mpv
+	// ya hubiera muerto o ignorara el quit
+	defer func() { _ = os.Remove(p.sock) }()
 	_ = p.send([]interface{}{"quit"})
 	p.mu.Lock()
 	cmd := p.cmd

@@ -667,6 +667,7 @@ func (s *Server) handlePlayerState(w http.ResponseWriter, r *http.Request) {
 		"duration":      st.Duration,
 		"volume":        st.Volume,
 		"queue_index":   s.wm.Index(),
+		"shuffle":       s.wm.Shuffle(),
 	})
 }
 
