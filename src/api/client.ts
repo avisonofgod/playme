@@ -114,6 +114,7 @@ export const api = {
       duration: Number(d.duration ?? (cur && cur.duration) ?? 0),
       volume: Number(d.volume ?? 100),
       queue_index: rawIndex === undefined || rawIndex === null ? undefined : Number(rawIndex),
+      shuffle: d.shuffle === true || d.shuffle === 'true' || d.shuffle === 1,
     };
   },
   playerControl: async (action: string, payload?: Record<string, unknown>): Promise<void> => {
