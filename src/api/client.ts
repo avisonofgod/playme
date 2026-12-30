@@ -15,6 +15,7 @@ export type PlayerState = {
   duration?: number;
   volume?: number;
   queue_index?: number;
+  shuffle?: boolean;
 };
 
 export type Download = {

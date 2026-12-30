@@ -69,15 +69,6 @@ function clampIndex(index: number, length: number): number {
   return Math.min(index, length - 1);
 }
 
-function shuffledCopy(items: Track[]): Track[] {
-  const out = [...items];
-  for (let i = out.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [out[i], out[j]] = [out[j], out[i]];
-  }
-  return out;
-}
-
 export default function App() {
   const [tab, setTab] = useState<Tab>('search');
   const [player, setPlayer] = useState<PlayerState>({ playing: false, current: null, volume: 100 });
@@ -97,7 +88,6 @@ export default function App() {
     exhausted: false,
   });
   const [error, setError] = useState<string | null>(null);
-  const [shuffleOk, setShuffleOk] = useState(false);
 
   const esRef = useRef<EventSource | null>(null);
   const contextsRef = useRef<PlaybackContextMap>({});
@@ -127,8 +117,26 @@ export default function App() {
   }, []);
 
   const refreshPlayer = useCallback(async () => {
-    try { setPlayer(await api.playerState()); } catch (e) { setError(String(e)); }
-  }, []);
+    try {
+      const st = await api.playerState();
+      setPlayer(st);
+      // Cuando el backend avanza solo (fin de pista o modo aleatorio), el
+      // marcador del contexto que esta sonando debe seguirlo: la cola del
+      // backend espeja ese contexto.
+      const ctxId = backendCtxRef.current;
+      const cur = contextsRef.current[ctxId];
+      const vid = st?.current?.video_id;
+      if (cur && vid && cur.lastId !== vid) {
+        let idx = cur.items.findIndex(t => t.video_id === vid);
+        if (idx < 0 && typeof st.queue_index === 'number' && cur.items[st.queue_index]?.video_id === vid) {
+          idx = st.queue_index;
+        }
+        if (idx >= 0) {
+          setContextState(ctxId, { items: cur.items, index: idx, lastId: vid });
+        }
+      }
+    } catch (e) { setError(String(e)); }
+  }, [setContextState]);
 
   // La cola visible es un contexto virtual propio. Solo se vuelve a leer del
   // backend cuando el backend está espejando ese contexto; si no, un PUT de una
@@ -344,39 +352,29 @@ export default function App() {
     await playFromContext(ctxId, items, target);
   }, [playFromContext, resolveActiveContext]);
 
-  // Baraja el contexto activo. Si es el que está en el backend, se persiste el
-  // orden sin reiniciar mpv; si es otro contexto, queda preparado para next/tap.
+  // Modo aleatorio persistente (el backend decide los saltos al terminar cada
+  // pista). Al activarlo empieza a sonar automaticamente una cancion aleatoria
+  // del contexto activo, distinta de la actual si hay mas de una; al
+  // desactivarlo solo cambia el modo, sin interrumpir lo que suena.
   const shuffleActive = useCallback(async () => {
-    const { ctxId, items, state } = resolveActiveContext();
-    if (items.length < 2) return;
+    const turningOn = !playerRef.current?.shuffle;
     try {
-      let oldIndex = state?.index ?? -1;
-      if (state?.lastId) {
-        const byLastId = items.findIndex(t => t.video_id === state.lastId);
-        if (byLastId >= 0) oldIndex = byLastId;
+      await api.playerControl('shuffle', { value: turningOn ? 1 : 0 });
+      if (turningOn) {
+        const { ctxId, items } = resolveActiveContext();
+        const clean = items.filter(t => !!t?.video_id);
+        if (clean.length > 0) {
+          const currentVid = playerRef.current?.current?.video_id;
+          const pool = clean.length > 1 ? clean.filter(t => t.video_id !== currentVid) : clean;
+          const pick = pool[Math.floor(Math.random() * pool.length)];
+          const rnd = clean.findIndex(t => t.video_id === pick.video_id);
+          await playFromContext(ctxId, clean, rnd);
+          return;
+        }
       }
-      const hasCurrent = oldIndex >= 0 && oldIndex < items.length;
-      const currentId = hasCurrent ? items[oldIndex].video_id : null;
-      const shuffled = shuffledCopy(items);
-      const newIndex = currentId ? shuffled.findIndex(t => t.video_id === currentId) : -1;
-      const nextState: PlaybackContextState = {
-        items: shuffled,
-        index: clampIndex(newIndex, shuffled.length),
-        lastId: currentId ?? state?.lastId ?? null,
-      };
-      setContextState(ctxId, nextState);
-      if (ctxId === 'queue') {
-        queueRef.current = shuffled;
-        setQueue(shuffled);
-      }
-      if (backendCtxRef.current === ctxId) {
-        await api.setQueue(shuffled, Math.max(0, nextState.index));
-        await refreshPlayer();
-      }
-      setShuffleOk(true);
-      window.setTimeout(() => setShuffleOk(false), 1500);
+      await refreshPlayer();
     } catch (e) { setError(String(e)); }
-  }, [refreshPlayer, resolveActiveContext, setContextState]);
+  }, [playFromContext, refreshPlayer, resolveActiveContext]);
 
   // Encolar solo muta la cola virtual. No reproduce, no cambia lastPlayedCtx y
   // no toca el backend si éste está reproduciendo otro contexto.
@@ -552,10 +550,11 @@ export default function App() {
         </div>
         <div className="player-controls">
           <button
-            className={shuffleOk ? 'shuffle-btn active' : 'shuffle-btn'}
-            title={`Barajar contexto activo (${activePlaybackContextId})`}
+            className={player.shuffle ? 'shuffle-btn active' : 'shuffle-btn'}
+            title={player.shuffle
+              ? 'Modo aleatorio activo: pulsa para desactivarlo'
+              : `Activar modo aleatorio (${activePlaybackContextId})`}
             onClick={shuffleActive}
-            disabled={activeItems.length < 2}
           >🔀</button>
           <button title="Anterior en el contexto activo" onClick={() => void moveActive(-1)} disabled={activeItems.length === 0}>⏮</button>
           <button onClick={() => control(player.playing ? 'pause' : 'play')}>{player.playing ? '⏸' : '▶'}</button>
