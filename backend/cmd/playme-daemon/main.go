@@ -39,17 +39,14 @@ func main() {
 	if err != nil {
 		log.Fatalf("redis: %v", err)
 	}
-	defer rdb.Close()
 
 	player := mpv.New(cfg.StateDir)
 	if err := player.Start(ctx); err != nil {
 		log.Printf("mpv start: %v", err)
 	}
-	defer player.Shutdown()
 
 	wm := workers.NewManager(rdb, cfg, player)
 	wm.Start(ctx)
-	defer wm.Stop()
 
 	srv := httpapi.NewServer(cfg, rdb, player, wm)
 	httpSrv := &http.Server{
@@ -73,10 +70,15 @@ func main() {
 		log.Printf("http error: %v", err)
 	}
 
-	shutCtx, shutCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	// primero se cierran los handlers de larga duracion (SSE /events): sin
+	// esto Shutdown esperaba a la conexion del navegador agotando el timeout
+	// entero y el daemon parecia ignorar SIGTERM.
+	srv.Close()
+	shutCtx, shutCancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer shutCancel()
 	if err := httpSrv.Shutdown(shutCtx); err != nil {
-		log.Printf("http shutdown: %v", err)
+		log.Printf("http shutdown: %v — forcing close", err)
+		_ = httpSrv.Close()
 	}
 	wm.Stop()
 	player.Shutdown()

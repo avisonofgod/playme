@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -21,17 +22,26 @@ import (
 )
 
 type Server struct {
-	cfg    config.Config
-	rdb    *redis.Client
-	player *mpv.Player
-	wm     *workers.Manager
-	mux    *http.ServeMux
+	cfg       config.Config
+	rdb       *redis.Client
+	player    *mpv.Player
+	wm        *workers.Manager
+	mux       *http.ServeMux
+	closing   chan struct{}
+	closeOnce sync.Once
 }
 
 func NewServer(cfg config.Config, rdb *redis.Client, player *mpv.Player, wm *workers.Manager) *Server {
-	s := &Server{cfg: cfg, rdb: rdb, player: player, wm: wm, mux: http.NewServeMux()}
+	s := &Server{cfg: cfg, rdb: rdb, player: player, wm: wm, mux: http.NewServeMux(), closing: make(chan struct{})}
 	s.routes()
 	return s
+}
+
+// Close avisa a los handlers de larga duracion (SSE) de que terminen ya.
+// Sin esto http.Server.Shutdown esperaba agotando el timeout entero (10 s)
+// por la conexion /events del navegador, y el daemon parecia ignorar SIGTERM.
+func (s *Server) Close() {
+	s.closeOnce.Do(func() { close(s.closing) })
 }
 
 func (s *Server) Handler() http.Handler {
@@ -693,6 +703,8 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 
 	for {
 		select {
+		case <-s.closing:
+			return
 		case <-r.Context().Done():
 			return
 		case <-ticker.C:
