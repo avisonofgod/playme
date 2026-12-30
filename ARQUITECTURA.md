@@ -34,7 +34,7 @@ Playme es un reproductor de música personal tipo "YouTube Music self-hosted":
 5. `workers.NewManager(rdb, cfg, player)` + `wm.Start()` — lanza el loop de workers.
 6. `httpapi.NewServer(...)` + `http.Server.ListenAndServe()` en goroutine.
 
-Shutdown ordenado: señal → `httpSrv.Shutdown(10s)` → `wm.Stop()` → `player.Shutdown()` → `rdb.Close()`.
+Shutdown ordenado: señal → `srv.Close()` (cierra los SSE `/events` de inmediato; sin esto Shutdown agotaba el timeout esperando al navegador y parecía ignorar SIGTERM) → `httpSrv.Shutdown(5s)` con `httpSrv.Close()` de red de seguridad → `wm.Stop()` → `player.Shutdown()` → `rdb.Close()`. Verificado: muere en ~1-2 s con mpv y socket limpiados. El frontend se resuelve relativo al ejecutable (`dist/bin/../frontend`): un solo origen canónico en `repo/dist/`, sin copias al workspace. Build completo con `make` en la raíz. Harness de prueba: `scripts/sigterm-test.sh`.
 
 ### 2.2 `internal/redisx` — el estado en Redis
 
