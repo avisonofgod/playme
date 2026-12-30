@@ -27,7 +27,7 @@ Playme es un reproductor de música personal tipo "YouTube Music self-hosted":
 
 ### 2.1 Arranque — `cmd/playme-daemon/main.go`
 
-1. `config.Load()` — configuración por entorno (`IAVI_LISTEN_ADDR`, `IAVI_REDIS_ADDR`, `IAVI_DOWNLOAD_DIR`, `STATE_DIRECTORY`, `FrontendDir`…).
+1. `config.Load()` — configuración por entorno: `IAVI_LISTEN_ADDR` (def. `127.0.0.1:8080`), `IAVI_REDIS_ADDR` (def. `127.0.0.1:6379`), `IAVI_FRONTEND_DIR` (def. `./dist/frontend`), `STATE_DIRECTORY` (def. `/var/lib/playme`), `IAVI_DOWNLOAD_DIR` (def. `/var/lib/playme/downloads`) y `IAVI_ALLOW_ORIGIN` — orígenes CORS permitidos separados por comas (def. `http://127.0.0.1:5173,tauri://localhost`, pensado para el dev server de Vite y una shell Tauri).
 2. `signal.NotifyContext` para SIGTERM/SIGINT — todo el ciclo de vida cuelga de este contexto.
 3. `redisx.New()` — cliente Redis con `PING` inicial (falla rápido si no hay Redis).
 4. `mpv.New(stateDir)` + `player.Start()` — arranque del proceso mpv (un fallo solo se loguea: mpv es **perezoso** y se reintenta al primer control).
@@ -47,14 +47,14 @@ Toda la persistencia vive bajo el prefijo `iavi:playme:`:
 | `channel:events` | pub/sub | Eventos de dominio: `download`, `queue`, `favorite`, `history`, `settings`, `playlist`… |
 | `channel:player` | pub/sub | Eventos del reproductor: acciones de control y estado de mpv |
 | `queue` | string JSON | Cola de reproducción actual (array de pistas) |
-| `queue_index` | string | Índice actual dentro de la cola (persistido para reinicios) |
+| `queue:index` | string | Índice actual dentro de la cola (persistido para reinicios) |
 | `shuffle` | string | `"1"`/`"0"` — modo aleatorio persistente |
 | `settings` | string JSON | Ajustes (quality, format, download_dir, theme, **compact_mode**…) |
 | `catalog` | hash | Catálogo de descargas completadas, id → JSON |
 | `downloads` | hash | Estado de todos los trabajos de descarga, id → JSON |
 | `favorites` | list | Favoritos (LPUSH de JSON) |
 | `history` | list | Historial (LPUSH de JSON) |
-| `playlists` | string/listas | Playlists del usuario |
+| `playlists` | hash | Playlists del usuario: id → JSON `{name, tracks[]}` |
 
 Implicación clave: **Redis es la fuente de verdad**. El daemon es reiniciable sin perder cola, índice, shuffle ni settings; el estado se rehidrata desde Redis.
 
@@ -113,7 +113,7 @@ Antes de cualquier acción que requiera mpv se aplica el arranque perezoso (`!Av
 | Ruta | Métodos | Qué hace |
 |---|---|---|
 | `/api/v1/health` | GET | Healthcheck simple |
-| `/api/v1/search` | GET/POST | Búsqueda de pistas (catálogo YouTube vía backend) |
+| `/api/v1/search?q=&limit=` | GET/POST | Búsqueda en YouTube ejecutada con yt-dlp: `ytsearch<limit>:<q>` + `--dump-single-json --flat-playlist` (limit por defecto 10, tope 50, timeout 30 s). Devuelve `video_id`, `title`, `channel` (fallback `uploader`), `duration`, `thumbnail`, `url`. 503 si no hay yt-dlp |
 | `/api/v1/downloads` | GET, POST | GET lista trabajos; POST encola descarga (`wm.Enqueue` → hash + stream). 503 si no hay yt-dlp |
 | `/api/v1/downloads/{id}` | GET, DELETE | Estado/progreso de un trabajo; DELETE lo borra del hash |
 | `/api/v1/library?type=` | GET | `downloads` (hash catalog), `favorites` o `history` (listas) |
@@ -123,16 +123,19 @@ Antes de cualquier acción que requiera mpv se aplica el arranque perezoso (`!Av
 | `/api/v1/queue` | GET, PUT | GET devuelve cola+índice; **PUT reemplaza la cola entera** (`SetQueue`) y fija índice |
 | `/api/v1/queue/enqueue` | POST | Añade una pista al final de la cola |
 | `/api/v1/queue/{index}` | DELETE | Elimina la pista en esa posición |
-| `/api/v1/playlists` | GET, POST | CRUD de playlists |
-| `/api/v1/playlists/{id}` | GET/PUT/DELETE | Playlist individual y sus pistas |
+| `/api/v1/playlists` | GET, POST | GET lista todas con `track_count`; POST crea con id aleatorio + evento `playlist` |
+| `/api/v1/playlists/{id}` | GET | Playlist individual con sus pistas. **No existe PUT ni DELETE de la playlist en sí** (no se puede renombrar ni borrar por API) |
+| `/api/v1/playlists/{id}/tracks[/{vid}]` | POST, DELETE | POST añade una pista al final; DELETE `/{vid}` la elimina por `video_id`. Ambos publican evento `playlist` |
 | `/api/v1/settings` | GET, PUT | GET devuelve settings con defaults (`quality: "0"`, `format: mp3`, `theme: dark`); **PUT mergea** sobre lo existente y publica evento `settings`. Aquí vive `compact_mode` |
 | `/api/v1/player/control` | POST | `{action, value}` → `wm.Control` (ver tabla §2.4) |
 | `/api/v1/player/state` | GET | Estado del player tras `Sync()`: playing, status, current, position, duration, volume, queue_index, shuffle |
-| `/api/v1/events` | GET (SSE) | **Server-Sent Events**: suscripción a los canales pub/sub de Redis; cada mensaje se reenvía como evento SSE con su tipo (`download`, `queue`, `player`, `settings`…) |
+| `/api/v1/events` | GET (SSE) | **Server-Sent Events**: suscripción a `channel:events` y `channel:player`. Cada payload JSON `{event, data}` se reenvía como evento SSE nombrado (`download`, `queue`, `player`, `settings`…); si el payload no es un sobre válido se emite como `message`. Keepalive con comentario `: ping` cada 15 s y cabecera `X-Accel-Buffering: no` |
 | `/` | GET | `handleStatic` — sirve el frontend estático desde `FrontendDir` (SPA) |
 
 Decisiones de diseño relevantes:
 
+- **CORS por allowlist**: un middleware envuelve todo el mux; solo refleja el `Origin` si está en `IAVI_ALLOW_ORIGIN` (o `*`), con credenciales, y responde `OPTIONS` con 204 sin llegar al handler.
+- **Cuerpos limitados**: `decode` lee como máximo 1 MiB por petición (`io.LimitReader`).
 - **El backend no empuja posición por SSE**: los eventos pub/sub son de dominio (cola, descargas, player actions), no telemetría continua. El frontend hace poll ligero de `/player/state` cada 1 s para la barra de progreso.
 - **Control único**: todo cambio del reproductor pasa por `Manager.Control`, nunca directamente a mpv desde HTTP, así el arranque perezoso y el modo shuffle se aplican siempre igual.
 - **Eventos tras cada mutación**: favorites/history/queue/settings publican en `channel:events` para que todos los clientes SSE se refresquen solos.
